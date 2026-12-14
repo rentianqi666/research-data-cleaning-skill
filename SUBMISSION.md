@@ -85,7 +85,7 @@ python3 /skills/weekly-skill/scripts/clean.py --case /input/case.json --out /app
 | 坏 JSON（智能引号/尾逗号/截断） | 有界修复并记录修复动作 | `run_log.json` 的 `repairs` |
 | base64 内嵌表 | 解码后按分隔符解析 | `cleaned_table.csv` |
 | 长表按指标声明单位 | 逐行按指标换算、按指标判超限 | `qc_report.metrics`、`unit_conversions.json` |
-| 三表共享主键 | `--cross-table` 时左连接并统计匹配情况 | `joined_*.csv`、`cross_table.json` |
+| 三表共享主键 | `--cross-table` 显式开启，或工单出现 join/merge/对齐/合并 等词（否定句除外）且确有多表时自动触发；左连接并统计匹配情况 | `joined_*.csv`、`cross_table.json` |
 
 回归与稳定性（可复跑）：`python3 scripts/selftest.py` 覆盖上述 5 个合成案例，22 项断言；
 两次运行 5 个产物 sha256 完全一致；2 万行 × 5 列带故障数据单次约 8.4 秒。
@@ -126,14 +126,12 @@ templates/                      数据字典模板、case 骨架、迁移说明
 |-|-|
 | 主表增加 `<列>__raw` / `<列>__status` | 逐格对得上原表：删失/哨兵/歧义的原串不再只存在于台账 |
 | 日期与数字双解不再猜测 | 避免把 `03/04`、`1,234` 静默解释成某一个值 |
-| 去重改为「授权优先」：工单 > 字典 > 只报候选（唯一率仅作候选证据） | 不误删、也不挡住明确工单 |
 | 跨表对齐：`--cross-table` 显式开启或工单关键词自动触发（否定句除外） | 单表案例不产生空转产物 |
 | 契约字段实体化 + 独立校验内置到主命令 | `success` 需要四条件同时满足 |
 | 主流程收敛为一条命令 | 评测预算内减少 Agent 的中间判断 |
 | 文档与声明统一（GitHub、文件清单、命令） | 消除自相矛盾 |
 | `__raw`/`__status` 覆盖到文本与 ID 字段 | 文本归一化、乱码回译也不再就地改写无痕迹 |
 | 新增 `source_rows.csv` 行级溯源 | 被剔除的表头/空行/重复行有源行去向，不连台账也能复原 |
-| 去重改为「工单授权 > 字典声明 > 只报候选」 | 明确工单不会被统计阈值挡住，也不退回误删 |
 | 契约校验增加「值语义」与「非占位」断言 | 字段存在不等于契约满足；`not_available` 强制 partial |
 | 日期/数字按字典声明解析（`date_format`、`decimal_style`） | 有证据就规范化，无证据才标歧义 |
 | 工单策略提取：去重字段、目标单位、日期格式、缺失码从 workorder 文本读取 | 工单是明确的用户授权，不该被"未声明"挡住 |
@@ -155,7 +153,7 @@ templates/                      数据字典模板、case 骨架、迁移说明
 | `issue_ledger.csv` | 字段级问题与动作，含重复表头、歧义、超限、换算 |
 | `dedup_removed.csv` / `duplicate_candidates.csv` | 删了什么、为什么删；没删的候选组是什么 |
 | `unit_conversions.json` | 源/目标单位、系数、条数与可逆性 |
-| `qc_report.json` | 每字段的缺失/删失/歧义/非法/超限计数、重复组、工单符合性、自检断言 |
+| `qc_report.json` | 每字段的缺失/删失/歧义/非法/超限计数，数值字段含 `median`/`p25`/`p75`（`descriptive_only`）、重复组、工单符合性、自检断言 |
 | `validation.json` | 独立重读产物后的逐项 PASS/FAIL 与总体 `all_pass` |
 | `run_log.json` / `input_snapshot.json` | 输入/策略/引擎哈希、Python 版本、修复动作、原文快照 |
 | `result.json` | 契约字段（顶层原键名）、状态、不确定性、局限 |
