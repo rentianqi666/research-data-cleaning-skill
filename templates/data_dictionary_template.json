@@ -1,0 +1,35 @@
+{
+  "_template": "数据字典模板。把 [_] 占位符替换成你自己的内容后整体交给 Agent。删除以 _comment 开头的说明键不影响运行。",
+  "_comment": "每个键是一个字段名，必须与表头一致（大小写、空格不敏感）。引擎会用别名/单位括号自动匹配列名。",
+  "sample_id": {
+    "_comment": "主键字段：去重时用它判断同一条记录。没有主键就留空对象，引擎会按列名+唯一率推断。",
+    "type": "string",
+    "primary_key": true,
+    "description": "样品/受试者编号，采集时分配，全局唯一",
+    "aliases": ["sample", "sample code", "样本编号"]
+  },
+  "analyte": {
+    "type": "string",
+    "description": "被测指标名",
+    "allowed_values": ["Lead", "Cadmium", "Mercury"]
+  },
+  "value": {
+    "_comment": "数值字段：unit 是导出单位，target_unit 是清洗后要统一到的单位；min/max 是物理/校准范围；missing_code 是仪器写的缺失码。",
+    "type": "number",
+    "unit": "mg/L",
+    "target_unit": "ug/mL",
+    "min": 0,
+    "max": 500,
+    "lod": 0.01,
+    "missing_code": -999,
+    "description": "浓度，仪器导出值"
+  },
+  "date": {
+    "type": "date",
+    "description": "分析日期，导出格式可能混杂"
+  },
+  "note": {
+    "type": "string",
+    "description": "操作员备注，缺失不视为质量问题"
+  }
+}
