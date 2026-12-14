@@ -73,8 +73,9 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 
 | 文件 | 内容 | 用途 |
 |-|-|-|
-| `cleaned_table.csv` | 分析表：首列 `record_id`；数值/日期字段各带 `<列>__raw`（原始串）与 `<列>__status`（状态枚举） | 逐格对得上原表，可直接做下游统计 |
-| `cell_status.csv` | 逐单元格台账：`record_id, field, status, reason, raw_value, cleaned_value` | 复核「哪个值被改过、为什么」 |
+| `cleaned_table.csv` | 分析表：首列 `record_id`；**每个字段**都带 `<列>__raw`（原始串）与 `<列>__status`（状态枚举） | 逐格对得上原表，可直接做下游统计 |
+| `cell_status.csv` | 逐单元格台账：`record_id, source_row, field, status, reason, raw_value, cleaned_value` | 复核「哪个值被改过、为什么」 |
+| `source_rows.csv` | 行级溯源：每个源行的去向（`kept`/`removed`/`candidate`/`dropped_blank`/`dropped_repeated_header`）与保留行 | 不连台账也能复原全表 |
 | `issue_ledger.csv` | 字段/记录级问题清单：`row, field, issue, action, detail` | 字段级 QC 清单 |
 | `dedup_removed.csv` | 被删重复行（整行完全相同，或字典声明主键下的重复） | 去重可复核 |
 | `duplicate_candidates.csv` | 主键靠推断且置信度不足时：只列候选组，不删行 | 保守去重 |
@@ -90,11 +91,13 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 ### 状态枚举（`<列>__status`）
 
 `valid`｜`missing`｜`sentinel`｜`censored`｜`out_of_range`｜`invalid`｜`converted`｜
-`ambiguous_number`｜`ambiguous_date`
+`normalized`｜`encoding_repaired`｜`ambiguous_number`｜`ambiguous_date`
 
 - `missing` 与 `sentinel` 分开：前者是空白/`NA`，后者是仪器缺失码（`-999`）。
 - `censored` 表示低于检出限，`clean` 列留空但 `raw` 列保留 `<0.01`/`ND` 原串。
-- `ambiguous_date` / `ambiguous_number` 表示两种解释都合法，引擎**不猜**，留空并保留原串。
+- `normalized` / `encoding_repaired`：文本被空白归一或乱码回译，原串在 `__raw`。
+- `ambiguous_date` / `ambiguous_number`：两种解释都合法且无格式声明时，引擎**不猜**，留空并保留原串；
+  若字典/工单声明了格式（`date_format`、`decimal_style`），按声明解析，状态为 `valid`。
 - `out_of_range` 的值保留在 `clean` 列（只标记、不删除）。
 
 `result.json.status`：独立校验 `all_pass` 且契约字段全部导出时才为 `success`，否则 `partial`；
@@ -113,13 +116,14 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 4. **缺失分类**：空白/`NA` → `missing`；`-999` 等哨兵码 → `sentinel`；
    `<0.01`、`ND`、`未检出` → `censored`；`0` 保留为合法值。
 5. **数值解析**：剥离单位文本；处理千分位、十进制逗号、科学计数法、全角数字、Unicode 负号。
-   **列级歧义**（如 `1,234` 既可能是一千二百三十四、也可能是一点二三四）由整列证据判定；
-   判不出则标 `ambiguous_number`，不猜。
-6. **日期解析**：ISO/斜杠/点号等格式统一；`dd/mm` 与 `mm/dd` 同时合法时**不写入猜测日期**，
-   标 `ambiguous_date` 并保留原串。
-7. **去重（识别积极、删除保守）**：整行完全相同的记录直接删除；按主键的重复只在
-   「字典声明主键」或「推断唯一率 ≥0.95」时删除，否则只输出 `duplicate_candidates.csv` 交人工决定。
-   组内数值冲突只记录、不平均。
+   证据优先级：字典 `decimal_style` 声明 > 整列一致性证据 > 标 `ambiguous_number`（不猜）。
+6. **日期解析**：证据优先级：字典 `date_format` 声明 > 整列证据（任一天 >12 即日在前）>
+   标 `ambiguous_date` 并保留原串；有声明时按声明解析。
+7. **去重（授权优先）**：决策顺序是 **工单明确指定 > 字典声明主键 > 只报候选**。
+   - 工单写了「按 sample_id 去重」这类指令 → 按工单字段执行并记录授权来源；
+   - 工单与字典冲突 → 用工单，同时报 `workorder_dictionary_key_conflict`；
+   - 两者都未声明 → 只输出 `duplicate_candidates.csv`，一行不删（唯一率只作为候选证据）；
+   - 整行完全相同的记录始终可直接删除。组内数值冲突只记录、不平均。
 8. **单位换算**：仅当源单位与目标单位都被声明且同量纲时换算，写系数与条数；温度用仿射变换；
    量纲不匹配则拒绝并在 `uncertainty` 说明。长表按「每行自己的指标」换算。
 9. **超限**：只用字典/规则的物理上下限与检出限判定，**只标记不删除**。
