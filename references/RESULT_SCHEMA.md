@@ -24,7 +24,7 @@
 | `input` | `path`、`sha256`、`bytes`、`encoding` |
 | `table` | `rows_in`、`rows_out`、`columns`、`source_path`（表在 JSON 里的路径） |
 | `summary` | `rows/rows_in/rows_out/issues/fields/duplicates_removed` |
-| `fields[]` | `field`、`kind`、`unit`、`target_unit`、`n_total`、`n_valid`、`n_missing`、`n_missing_by_reason`、`n_censored`、`n_invalid`、`n_out_of_range`、`n_distinct`、`min`、`max`、`bounds`、`bounds_sources`、`rule` |
+| `fields[]` | `field`、`kind`、`unit`、`target_unit`、`n_total`、`n_valid`、`n_missing`、`n_missing_by_reason`、`n_censored`、`n_invalid`、`n_ambiguous`、`n_out_of_range`、`n_distinct`、`min`、`max`、`median`、`p25`、`p75`、`descriptive_only`、`bounds`、`bounds_sources`、`rule` |
 | `metrics[]` | 长表才有：每个指标的 `rows` 与该指标下每个数值列的 `n/valid/missing/censored/invalid/out_of_range/unit` |
 | `duplicates` | `key_columns`、`key_source`、`method`、`groups`、`removed`、`details[]` |
 | `cross_table` | 多表时才有：`tables[]`（每张副表：`key`、`overlap_ratio`、`matched_rows`、`only_in_primary`、`only_in_other`、`duplicate_keys_in_other`、`artifact`）与 `joined_artifacts[]`；无可靠共享键时 `status=no_shared_key` |
