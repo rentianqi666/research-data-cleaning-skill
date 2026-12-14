@@ -39,7 +39,7 @@
 ## cleaned_table.csv
 
 - 首列 `record_id`（`R0001` 起，对应源顺序），其余为原字段（列名归一后）。
-- 数值与日期字段各带两列：`<列>__raw`（原始字符串，逐字保留）与 `<列>__status`（固定枚举）。
+- **每个字段**各带两列：`<列>__raw`（原始字符串，逐字保留）与 `<列>__status`（固定枚举）。
 - 分析列（原列名）：可计算时输出数值 / ISO 日期；缺失、删失、歧义、非法一律留空。
 - 超限值保留在分析列，状态为 `out_of_range`，是否剔除由下游显式决定。
 - **空的分析单元格必有 `cell_status.csv` 对应行**（`validate.py` 校验）。
@@ -57,16 +57,27 @@
 | `converted` | 做过单位换算（系数见 `unit_conversions.json`） |
 | `ambiguous_number` | 千分位/小数逗号两解，未强行解释 |
 | `ambiguous_date` | `dd/mm` 与 `mm/dd` 两解，未强行解释 |
+| `normalized` | 文本被 NFKC/空白归一，原串在 `__raw` |
+| `encoding_repaired` | 乱码回译（如 `CafÃ©` → `Café`），原串在 `__raw` |
 
 ## cell_status.csv
 
-`record_id, field, status, reason, raw_value, cleaned_value`
+`record_id, source_row, field, status, reason, raw_value, cleaned_value`
 
 - `status`：`valid` / `missing` / `censored` / `invalid`
+- `source_row`：该单元格来自输入表的第几行（1 基），与 `source_rows.csv` 对应。
 - `reason`：`not_recorded`、`sentinel_code`、`below_detection_limit`、`unparseable_number`、
   `unparseable_date`、`ambiguous_dd_mm_vs_mm_dd_interpreted_day_first`、`excel_serial_decoded`、
   `unit_converted`，以及超限标记 `below_physical_min` / `above_physical_max`
 - 只列非平凡单元格（缺失/删失/非法/超限/日期歧义）；正常值不逐条列出以控制体积。
+
+## source_rows.csv
+
+`source_row, disposition, record_id, kept_row, reason`
+
+- 每个源行一条，`disposition` 取 `kept` / `removed` / `candidate` / `dropped_blank` /
+  `dropped_repeated_header`；`kept` 行给出保留后的 `record_id`，`removed` 行给出 `kept_row`。
+- 用于在不连接 `cell_status.csv` 的情况下复原"源表每一行去了哪里"。
 
 ## issue_ledger.csv
 
