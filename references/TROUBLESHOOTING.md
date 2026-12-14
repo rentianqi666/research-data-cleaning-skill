@@ -29,7 +29,9 @@
 | 某数值列大量 `unparseable_number` | 看 `cell_status.csv` 的 `raw_value`：是否带单位/百分号/范围写法（`10-20`）；范围写法应人工确认后按约定拆分或标 invalid |
 | 删失被算成 0 | 检查原文是否为 `0`；只有 `<LOD`/`ND`/`未检出` 才是删失。若字典把 `0` 定义为未检出，用 `missing_code` 覆盖 |
 | 去重删太多 | 看 `qc_report.duplicates.key_columns`：若推断键恰好是低基数列（如 `batch`），把字典 `primary_key` 显式写上再跑 |
-| 去重删太少 | 键里有空格/大小写差异时应已被归一；若仍漏，检查键是否含数值列（`1.0` vs `1` 已处理） |
+| 去重删太少 | 键里有空格/大小写差异时应已被归一；若 `mode=report_only`，说明主键是推断的且置信度不足，候选在 `duplicate_candidates.csv`，需人工确认 |
+| 去重删太多 | 检查字典是否声明了 `primary_key`；未声明时引擎只在唯一率 ≥0.95 才自动删 |
+| 多表没被对齐 | 跨表对齐默认关闭，需要 `--cross-table` 显式开启；单表案例不产生该产物 |
 | 单位换算没发生 | `unit_conversions.json` 的 `reason`：`no_target_unit_declared` → 字典缺目标单位；`incompatible_units:*` → 量纲不同（如质量浓度↔物质的量浓度需摩尔质量） |
 | 换算系数看起来反了 | 系数定义为 `target = source × (base[source] / base[target])`；核对 `base` 表（基单位在 `config` 里注释） |
 | 日期整体偏移 | `dd/mm` 与 `mm/dd` 同合法时按「日在前」；台账有 `ambiguous_*` 标记，需人工确认 |
