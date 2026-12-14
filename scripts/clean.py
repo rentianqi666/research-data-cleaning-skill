@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Deterministic cleaning engine for the research-data-cleaning skill.
 
 Stdlib only (Python 3.8+). Reads a case bundle (JSON), discovers the tables,
@@ -1062,6 +1062,15 @@ def cell_repr(cell):
 # ----------------------------------------------------------------------------
 
 DEDUP_WORDS = ("\u53bb\u91cd", "\u67e5\u91cd", "\u91cd\u590d", "\u5408\u5e76", "dedupe", "dedup", "duplicate", "unique")
+NEGATION_WORDS = (
+    "\u4e0d\u8981", "\u4e0d\u5f97", "\u65e0\u9700", "\u4e0d\u5fc5", "\u4e0d\u9700\u8981", "\u7981\u6b62", "\u4e0d\u505a", "\u4e0d\u8981\u53bb",
+    "never", "do not", "don't", "without", "avoid",
+)
+
+
+def is_negated(text):
+    lowered = str(text).casefold()
+    return any(word in lowered for word in NEGATION_WORDS)
 
 
 def workorder_dedup_key(workorder_items, columns):
@@ -1072,6 +1081,8 @@ def workorder_dedup_key(workorder_items, columns):
     """
     for item in workorder_items or []:
         text = str(item)
+        if is_negated(text):
+            continue
         lowered = text.casefold()
         if not any(word in lowered for word in DEDUP_WORDS):
             continue
@@ -1092,7 +1103,8 @@ def parse_workorder_policies(workorder_items, policy):
     date pattern, or a sentinel number next to a missing-value word. Anything
     ambiguous is left to the dictionary and reported instead of guessed.
     """
-    text = " \n ".join(str(item) for item in workorder_items or [])
+    items = [str(item) for item in workorder_items or [] if not is_negated(item)]
+    text = " \n ".join(items)
     lowered = text.casefold()
     aliases = policy.get("units", {}).get("aliases", {})
     known_units = {str(value) for value in aliases.values()}
@@ -1409,6 +1421,22 @@ def quantile(values, q):
     return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
 
 
+PLACEHOLDER_STRINGS = {"", "none", "null", "n/a", "na", "not_available", "unknown", "tbd"}
+
+
+def is_placeholder(value):
+    """True when a contract value is present but carries no real content."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().casefold() in PLACEHOLDER_STRINGS
+    if isinstance(value, (list, tuple, dict)) and not value:
+        return True
+    if isinstance(value, dict) and str(value.get("status", "")).casefold() == "not_available":
+        return True
+    return False
+
+
 def build_workorder_compliance(workorder, executed):
     mapping = {
         "discovery": ("dictionary", "\u5b57\u5178", "field semantics", "\u5b57\u6bb5\u8bed\u4e49", "read the data", "schema", "codebook"),
@@ -1533,7 +1561,7 @@ def scan_for_tables(case, policy, base_dir):
     SKIP_DIR_HINTS = ("out", "output", "result", "report", ".git", "__pycache__")
     SKIP_MD_NAMES = ("task.md", "readme.md", "instructions.md", "submission.md", "rubric.md", "notes.md")
     roots = []
-    for root in (base_dir, os.path.join(base_dir or ".", "input"), os.path.join(os.getcwd(), "input"), os.getcwd(), "/input"):
+    for root in (base_dir, os.path.join(base_dir or ".", "input"), "/input"):
         if root and os.path.isdir(root) and root not in roots:
             roots.append(root)
     candidates = []
@@ -1568,38 +1596,6 @@ def scan_for_tables(case, policy, base_dir):
                         "info": {"source_file": full, "detected_by": "directory_scan", "low_confidence": True},
                     }
                 )
-    candidates.sort(key=lambda c: c["score"], reverse=True)
-    # last resort: a markdown data table, but never from the task brief or docs
-    if not candidates:
-        for root in roots:
-            try:
-                names = sorted(os.listdir(root))
-            except OSError:
-                continue
-            for name in names:
-                if not re.search(r"\.(md|markdown)$", name, re.I) or name.casefold() in SKIP_MD_NAMES:
-                    continue
-                full = os.path.join(root, name)
-                if not os.path.isfile(full):
-                    continue
-                try:
-                    with open(full, "rb") as handle:
-                        snippet, _ = decode_bytes(handle.read(4 * 1024 * 1024))
-                except OSError:
-                    continue
-                for block in markdown_tables(snippet):
-                    columns, rows = parse_delimited(block, policy)
-                    if columns and rows and len(columns) >= 2:
-                        candidates.append(
-                            {
-                                "path": full,
-                                "score": len(rows) + len(columns),
-                                "columns": columns,
-                                "rows": rows,
-                                "info": {"source_file": full, "detected_by": "markdown_scan", "low_confidence": True},
-                            }
-                        )
-                        break
     candidates.sort(key=lambda c: c["score"], reverse=True)
     return candidates
 
@@ -2155,7 +2151,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
 
     cross_table_reason = "flag" if enable_cross_table else ""
     if not enable_cross_table and len(tables) > 1:
-        wo_text_all = " ".join(str(item) for item in workorder.get("items") or []).casefold()
+        wo_text_all = " ".join(str(item) for item in workorder.get("items") or [] if not is_negated(item)).casefold()
         if any(token in wo_text_all for token in ("join", "merge", "\u5bf9\u9f50", "\u5173\u8054", "\u8fde\u63a5", "\u5408\u5e76", "\u591a\u8868", "\u4e09\u5f20\u8868", "\u4e24\u5f20\u8868", "align", "link")):
             enable_cross_table = True
             cross_table_reason = "workorder_mentions_joining"
@@ -2487,17 +2483,21 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         limitations.append("The input table contains zero data rows; cleaned_table.csv carries the header only.")
         uncertainty.append({"issue": "empty input table", "action": "reported zero rows instead of failing or inventing data"})
 
+    partial_causes = []
+    if not report["self_check"]["ok"]:
+        partial_causes.append("self_check_failed")
+    if unresolved:
+        partial_causes.append("contract_fields_unresolved")
+    if any(is_placeholder(value) for value in contract_values.values()):
+        partial_causes.append("contract_placeholder_values")
+    if contract_source.startswith("default"):
+        partial_causes.append("contract_source_default")
+
     result = {
         "schema_version": "result/v1",
         "case_id": case_id,
-        "status": "success"
-        if (
-            report["self_check"]["ok"]
-            and not unresolved
-            and not [k for k, v in contract_values.items() if isinstance(v, dict) and v.get("status") == "not_available"]
-            and not contract_source.startswith("default")
-        )
-        else "partial",
+        "status": "success" if not partial_causes else "partial",
+        "partial_reason": partial_causes or None,
         "summary": "Cleaned %d rows (%d in) across %d fields; %d issues; %d duplicates removed; report/tables cross-checked."
         % (len(kept), len(rows), len(columns), len(issues), len(removed)),
         "artifacts": artifacts,
@@ -2540,6 +2540,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         json.dump(verification, handle, ensure_ascii=False, indent=2)
     if not verification.get("all_pass") and result.get("status") == "success":
         result["status"] = "partial"
+        result["partial_reason"] = (result.get("partial_reason") or []) + ["independent_verification_failed"]
         result.setdefault("uncertainty", []).append(
             {"issue": "independent verification failed", "action": "status downgraded to partial; see validation.json"}
         )
@@ -2636,4 +2637,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-
