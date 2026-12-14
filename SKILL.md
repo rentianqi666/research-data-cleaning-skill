@@ -82,7 +82,7 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 | `duplicate_candidates.csv` | 无工单/字典授权时：只列候选组，不删行 | 保守去重 |
 | `unit_conversions.json` | 每个字段的源单位/目标单位/系数/条数，可逆 | 单位换算留痕 |
 | `joined_<表>.csv` / `cross_table.json` | `--cross-table` 或工单出现 join/merge/对齐/合并 等词且确有多个表时生成：归一化主键左连接与匹配统计 | 跨表对齐可复核 |
-| `qc_report.json` | 字段统计（缺失/删失/非法/歧义/超限/换算）、重复组、工单符合性、自检结果 | 数据质量报告 |
+| `qc_report.json` | 字段统计（缺失/删失/非法/歧义/超限/换算，数值字段含 `median`/`p25`/`p75` 并标 `descriptive_only: true`）、重复组、工单符合性、自检结果 | 数据质量报告 |
 | `validation.json` | 独立校验的逐项结果与 `all_pass` | 机器可判的验收结论 |
 | `run_log.json` | 输入/策略/引擎 sha256、Python 版本、步骤、耗时、确定性声明 | 复跑依据 |
 | `input_snapshot.json` | 输入原文快照 | 原始值留档 |
@@ -103,12 +103,14 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 
 `result.json.status`：**四个条件同时成立**才为 `success`——①引擎自检通过；②契约字段无未解决项；
 ③无 `not_available` 等占位值；④契约来源不是默认兜底。任一不满足为 `partial`，
-`partial_reason` 列出具体原因（如 `contract_source_default`）。引擎自身异常时写 `failed`。
+`partial_reason` 列出具体原因（如 `contract_source_default`）。
 引擎自身异常时写 `failed` 并在 `error` 说明，**不产出假结果**。
 
 契约来源：`case.json` 声明了 `output_contract` 就用它（`qc_report.contract.source` 写明路径）；
 没有声明时用内置默认契约（`cleaned_table`/`qc_report`/`issue_list`/`row_count`）并标注来源。
 无法导出的字段写成 `{"status":"not_available","reason":…,"evidence":[…]}` 结构对象，不编数值。
+校验把以下都判为「未满足」：`none`/`null`/`n/a` 等占位字符串、空容器、路径指向的文件不存在或为空、
+数值型字段给出文本；这些都会让 `status` 落 `partial` 而非 `success`。
 
 ## 5. 方法（引擎做了什么，为什么这样做）
 
