@@ -59,7 +59,11 @@ def profile(out_dir):
         with open(report_path, "r", encoding="utf-8") as handle:
             report = json.load(handle)
     field_meta = {field["field"]: field for field in report.get("fields", [])}
-    columns = [c for c in (rows[0].keys() if rows else []) if c != "record_id"]
+    columns = [
+        c
+        for c in (rows[0].keys() if rows else [])
+        if c != "record_id" and not c.endswith("__raw") and not c.endswith("__status")
+    ]
 
     profiles, chart_plan, plot_rows = [], [], []
     for column in columns:
