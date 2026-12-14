@@ -1,0 +1,70 @@
+{
+  "_comment": "SYNTHETIC smoke-test case. Not an official Playground case and not a prepared answer; it exists only to exercise the cleaning engine's fault handling.",
+  "case_id": "synthetic-smoke-001",
+  "task": "Clean the assay export and report field-level quality issues.",
+  "data_dictionary": {
+    "sample_id": {
+      "description": "Sample identifier assigned at collection",
+      "type": "string",
+      "primary_key": true
+    },
+    "analyte": {
+      "description": "Measured analyte",
+      "type": "string"
+    },
+    "value": {
+      "description": "Reported concentration, instrument export",
+      "type": "number",
+      "unit": "mg/L",
+      "target_unit": "ug/mL",
+      "min": 0,
+      "max": 500,
+      "lod": 0.01,
+      "missing_code": -999
+    },
+    "date": {
+      "description": "Analysis date",
+      "type": "date"
+    },
+    "note": {
+      "description": "Free-text operator note",
+      "type": "string"
+    }
+  },
+  "qc_rules": [
+    {"field": "value", "min": 0, "max": 500, "unit": "mg/L", "rule": "concentration must be inside the calibrated range; below LOD is censored, not zero"},
+    {"field": "date", "rule": "must resolve to a calendar date"}
+  ],
+  "workorder": [
+    "Read the data dictionary and field constraints before touching values.",
+    "Normalise missing-value encodings and keep 'not detected' distinct from zero.",
+    "Remove duplicate sample records using the real primary key.",
+    "Convert all concentrations to ug/mL and record the conversion factor.",
+    "Normalise dates to ISO 8601.",
+    "Produce a field-level QC report whose counts match the cleaned table."
+  ],
+  "output_contract": {
+    "cleaned_table": "Analysis-ready table, one row per sample, ISO dates, target units.",
+    "qc_report": "Field-level missing/outlier/duplicate/conversion counts consistent with the table.",
+    "issue_list": "Per-record issues with action taken.",
+    "row_count": "Number of rows in the cleaned table."
+  },
+  "tables": {
+    "assay_export": {
+      "format": "records",
+      "records": [
+        {"sample_id": "S-001", "analyte": "Lead", "value": "12.5 mg/L", "date": "2023-01-05", "note": "Caf\u00c3\u00a9 control"},
+        {"sample_id": "S-002", "analyte": "Lead", "value": "NA", "date": "2023-01-06", "note": ""},
+        {"sample_id": "S-003", "analyte": "Lead", "value": "-999", "date": "2023/01/07", "note": "instrument fault"},
+        {"sample_id": "S-004", "analyte": "Lead", "value": "<0.01", "date": "2023-01-08", "note": "below LOD"},
+        {"sample_id": "s-004 ", "analyte": "lead", "value": "0", "date": "2023-01-08", "note": "re-entry, same sample"},
+        {"sample_id": "S-005", "analyte": "Lead", "value": "3,5", "date": "01/09/2023", "note": "decimal comma export"},
+        {"sample_id": "S-006", "analyte": "Cadmium", "value": "1.2e-3", "date": "2023-01-10", "note": ""},
+        {"sample_id": "S-007", "analyte": "Cadmium", "value": "ND", "date": "2023-01-11", "note": "not detected"},
+        {"sample_id": "S-008", "analyte": "Cadmium", "value": "0.8", "date": "2023-01-12", "note": "text in numeric column -> check"},
+        {"sample_id": "S-009", "analyte": "Cadmium", "value": "912", "date": "2023-01-13", "note": "above calibrated range"},
+        {"sample_id": "S-010", "analyte": "Cadmium", "value": "", "date": "2023-01-14", "note": "blank cell"}
+      ]
+    }
+  }
+}
