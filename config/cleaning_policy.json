@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Deterministic defaults for the research data cleaning skill. Case-level dictionary and QC rules always override these defaults.",
+  "text": {
+    "repair_mojibake": true,
+    "nfkc_normalize": true,
+    "collapse_whitespace": true,
+    "strip_zero_width": true
+  },
+  "missing_tokens": [
+    "", "na", "n/a", "n.a.", "nan", "null", "none", "nil", "-", "--", "---", "?", ".",
+    "missing", "not recorded", "not measured", "no data", "\u672a\u8bb0\u5f55", "\u7f3a\u5931", "\u65e0", "\u7a7a", "\u2014", "\u2026", "/"
+  ],
+  "sentinel_codes": [-999, -9999, -99999, -999.0, 9999, 99999, -1e9, 1e9],
+  "censor_prefixes": ["<", "\u2264", "<=", "\u2264=", "lt", "less than", "\uff1c"],
+  "censor_tokens": [
+    "nd", "n.d.", "n.d", "bdl", "lod", "loq", "not detected", "not detect",
+    "\u672a\u68c0\u51fa", "\u4f4e\u4e8e\u68c0\u51fa\u9650", "\u4f4e\u4e8e\u68c0\u6d4b\u9650"
+  ],
+  "number": {
+    "decimal_comma_fallback": false,
+    "thousands_separators": [",", " ", "'", "\u00a0"],
+    "default_round_significant_digits": 12
+  },
+  "dedup": {
+    "key_name_patterns": ["(^|_)id$", "sample", "subject", "specimen", "record", "batch", "run", "code", "no$", "key", "visit", "session", "period", "stage", "timepoint"],
+    "max_key_columns": 3,
+    "keep": "most_complete_then_first",
+    "normalize": ["casefold", "collapse_whitespace", "strip_unit_suffix", "unify_separators", "strip_trailing_zero_decimal"]
+  },
+  "outlier": {
+    "mode": "flag_only",
+    "never_delete": true,
+    "robust_z_threshold": 3.5,
+    "apply_distribution_test_by_default": false
+  },
+  "units": {
+    "aliases": {
+      "ug/ml": "ug/mL", "\u00b5g/ml": "ug/mL", "\u03bcg/ml": "ug/mL", "ug/ml": "ug/mL", "mcg/ml": "ug/mL",
+      "mg/l": "mg/L", "mg/liter": "mg/L", "mg per l": "mg/L",
+      "g/l": "g/L", "ng/ml": "ng/mL", "ng/l": "ng/L", "pg/ml": "pg/mL",
+      "ug/l": "ug/L", "\u00b5g/l": "ug/L", "mcg/l": "ug/L",
+      "mmol/l": "mmol/L", "umol/l": "umol/L", "\u00b5mol/l": "umol/L",
+      "kg": "kg", "g": "g", "mg": "mg", "ug": "ug", "\u00b5g": "ug",
+      "ml": "mL", "l": "L", "ul": "uL", "\u00b5l": "uL",
+      "mg/kg": "mg/kg", "\u00b5g/kg": "ug/kg", "ug/kg": "ug/kg", "ng/kg": "ng/kg", "g/kg": "g/kg",
+      "mg/g": "mg/g", "pptv": "pptv", "1": "1",
+      "s": "s", "sec": "s", "min": "min", "h": "h", "hr": "h", "hour": "h",
+      "c": "degC", "\u00b0c": "degC", "degc": "degC", "celsius": "degC",
+      "k": "K", "kelvin": "K", "f": "degF", "\u00b0f": "degF",
+      "%": "%", "percent": "%", "ppm": "ppm", "ppb": "ppb", "mg/kg": "mg/kg", "ug/kg": "ug/kg"
+    },
+    "conversions": {
+      "mass_concentration": {
+        "ug/mL": 1.0, "mg/L": 1.0, "ng/mL": 0.001, "ug/L": 0.001, "ng/L": 1.0e-6,
+        "pg/mL": 1.0e-6, "g/L": 1000.0, "mg/mL": 1000.0
+      },
+      "amount_concentration": {
+        "mol/L": 1.0, "mmol/L": 0.001, "umol/L": 1.0e-6, "nmol/L": 1.0e-9
+      },
+      "mass": {"kg": 1.0, "g": 0.001, "mg": 1.0e-6, "ug": 1.0e-9},
+      "volume": {"L": 1.0, "mL": 0.001, "uL": 1.0e-6},
+      "mass_ratio": {"mg/kg": 1.0, "ug/kg": 0.001, "ng/kg": 1.0e-6, "g/kg": 1000.0, "mg/g": 1000.0},
+      "fraction": {"%": 0.01, "ppm": 1.0e-6, "ppb": 1.0e-9, "pptv": 1.0e-12, "1": 1.0},
+      "time": {"s": 1.0, "min": 60.0, "h": 3600.0},
+      "temperature": {"degC": 1.0, "K": 1.0, "degF": 1.0}
+    }
+  },
+  "contract": {
+    "max_inline_rows": 50,
+    "unavailable_reason": "field cannot be derived from the provided inputs with the evidence available"
+  },
+  "reporting": {
+    "round_digits": 6,
+    "include_per_field": true,
+    "include_per_row_ledger": true
+  }
+}
