@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Deterministic cleaning engine for the research-data-cleaning skill.
 
 Stdlib only (Python 3.8+). Reads a case bundle (JSON), discovers the tables,
@@ -36,7 +36,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_ROOT = os.path.dirname(HERE)
 
@@ -698,7 +698,10 @@ def explicit_date_format(spec):
     declared = ci_get(spec, ("date_format", "dateformat", "format", "\u65e5\u671f\u683c\u5f0f"))
     if not isinstance(declared, str):
         return None
-    return DATE_FORMAT_ALIASES.get(declared.strip().casefold(), None)
+    cleaned = declared.strip()
+    if cleaned in DATE_FORMAT_ALIASES:
+        return DATE_FORMAT_ALIASES[cleaned]
+    return DATE_FORMAT_ALIASES.get(cleaned.casefold(), None)
 
 
 def explicit_decimal_style(spec):
@@ -1082,6 +1085,47 @@ def workorder_dedup_key(workorder_items, columns):
     return [], ""
 
 
+def parse_workorder_policies(workorder_items, policy):
+    """Extract cleaning policy the workorder states in words.
+
+    Only unambiguous statements are honoured: a single target unit, an explicit
+    date pattern, or a sentinel number next to a missing-value word. Anything
+    ambiguous is left to the dictionary and reported instead of guessed.
+    """
+    text = " \n ".join(str(item) for item in workorder_items or [])
+    lowered = text.casefold()
+    aliases = policy.get("units", {}).get("aliases", {})
+    known_units = {str(value) for value in aliases.values()}
+
+    units_in_text = []
+    for token in re.findall(r"[a-z\u00b5\u03bc%/]+(?:\s*/\s*[a-z\u00b5\u03bc]+)?", lowered):
+        compact = re.sub(r"\s+", "", token)
+        alias = aliases.get(compact)
+        if alias and alias not in units_in_text:
+            units_in_text.append(alias)
+
+    date_format = None
+    for pattern, fmt in DATE_FORMAT_ALIASES.items():
+        if pattern in lowered:
+            date_format = fmt
+            break
+
+    sentinels = []
+    for match in re.finditer(r"(-?\d{2,5})\s*(?:\u8868\u793a|\u4ee3\u8868|=|\u4e3a)?\s*(?:\u7f3a\u5931|\u672a\u6d4b|\u672a\u68c0\u51fa|\u65e0\u6548|missing|not measured|not detected)", lowered):
+        try:
+            sentinels.append(float(match.group(1)))
+        except ValueError:
+            continue
+
+    return {
+        "target_unit_candidates": units_in_text,
+        "target_unit": units_in_text[0] if len(units_in_text) == 1 else None,
+        "date_format": date_format,
+        "missing_codes": sentinels,
+        "source_text": text[:500],
+    }
+
+
 def build_dedup_keys(columns, rows, dictionary, policy):
     specs = {}
     for column in columns:
@@ -1351,6 +1395,20 @@ def round_sig(value, digits=6):
     return value
 
 
+def quantile(values, q):
+    """Linear-interpolation quantile used for descriptive field statistics."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * q
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
 def build_workorder_compliance(workorder, executed):
     mapping = {
         "discovery": ("dictionary", "\u5b57\u5178", "field semantics", "\u5b57\u6bb5\u8bed\u4e49", "read the data", "schema", "codebook"),
@@ -1360,6 +1418,15 @@ def build_workorder_compliance(workorder, executed):
         "unit": ("unit", "\u5355\u4f4d", "\u6362\u7b97", "\u91cf\u7eb2", "convert", "concentration", "mg/l", "ug/ml", "\u00b5g"),
         "format": ("format", "\u683c\u5f0f", "\u7f16\u7801", "\u65e5\u671f", "encoding", "date", "iso", "delimiter", "\u5206\u9694"),
         "report": ("report", "\u62a5\u544a", "\u8d28\u91cf", "qc", "count", "consisten"),
+    }
+    evidence = {
+        "discovery": ["qc_report.json#diagnostics"],
+        "missing": ["cell_status.csv", "qc_report.json#fields"],
+        "outlier": ["issue_ledger.csv", "qc_report.json#fields"],
+        "duplicate": ["dedup_removed.csv", "duplicate_candidates.csv", "source_rows.csv"],
+        "unit": ["unit_conversions.json"],
+        "format": ["cleaned_table.csv", "cell_status.csv"],
+        "report": ["qc_report.json", "validation.json"],
     }
     rows = []
     for item in workorder:
@@ -1376,6 +1443,7 @@ def build_workorder_compliance(workorder, executed):
                 "detected_actions": actions,
                 "applied": [a for a in actions if executed.get(a)],
                 "not_applied": [a for a in actions if not executed.get(a) and a != "unspecified"],
+                "evidence": sorted({path for a in actions if executed.get(a) for path in evidence.get(a, [])}),
             }
         )
     return rows
@@ -1446,7 +1514,24 @@ def write_csv(path, header, rows):
 
 
 def scan_for_tables(case, policy, base_dir):
-    """Fallback used when case.json carries no inline table: read sibling csv/tsv files."""
+    """Fallback used when case.json carries no inline table: read sibling data files.
+
+    Deliberately narrow: only .csv/.tsv/.txt, never markdown (task briefs often
+    contain tables that are not data), never our own output artefacts, and never
+    a directory that looks like an output folder. A wrong table is worse than an
+    honest failure.
+    """
+    ARTEFACT_NAMES = {
+        "cleaned_table.csv",
+        "cell_status.csv",
+        "issue_ledger.csv",
+        "dedup_removed.csv",
+        "duplicate_candidates.csv",
+        "source_rows.csv",
+        "plot_ready.csv",
+    }
+    SKIP_DIR_HINTS = ("out", "output", "result", "report", ".git", "__pycache__")
+    SKIP_MD_NAMES = ("task.md", "readme.md", "instructions.md", "submission.md", "rubric.md", "notes.md")
     roots = []
     for root in (base_dir, os.path.join(base_dir or ".", "input"), os.path.join(os.getcwd(), "input"), os.getcwd(), "/input"):
         if root and os.path.isdir(root) and root not in roots:
@@ -1458,21 +1543,19 @@ def scan_for_tables(case, policy, base_dir):
         except OSError:
             continue
         for name in names:
-            is_markdown = bool(re.search(r"\.(md|markdown)$", name, re.I))
-            if not is_markdown and not re.search(r"\.(csv|tsv|txt)$", name, re.I):
+            if name.casefold() in ARTEFACT_NAMES:
+                continue
+            if not re.search(r"\.(csv|tsv|txt)$", name, re.I):
                 continue
             full = os.path.join(root, name)
             if not os.path.isfile(full):
                 continue
+            if any(hint in part.casefold() for part in full.split(os.sep)[:-1] for hint in SKIP_DIR_HINTS):
+                continue
             try:
                 with open(full, "rb") as handle:
                     snippet, _ = decode_bytes(handle.read(4 * 1024 * 1024))
-                blocks = markdown_tables(snippet) if is_markdown else [snippet]
-                columns, rows = None, None
-                for block in blocks:
-                    candidate_columns, candidate_rows = parse_delimited(block, policy)
-                    if candidate_columns and (rows is None or len(candidate_rows) > len(rows)):
-                        columns, rows = candidate_columns, candidate_rows
+                columns, rows = parse_delimited(snippet, policy)
             except (OSError, UnicodeDecodeError):
                 continue
             if columns and rows and len(columns) >= 2:
@@ -1482,9 +1565,41 @@ def scan_for_tables(case, policy, base_dir):
                         "score": len(rows) + len(columns),
                         "columns": columns,
                         "rows": rows,
-                        "info": {"source_file": full, "detected_by": "directory_scan"},
+                        "info": {"source_file": full, "detected_by": "directory_scan", "low_confidence": True},
                     }
                 )
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    # last resort: a markdown data table, but never from the task brief or docs
+    if not candidates:
+        for root in roots:
+            try:
+                names = sorted(os.listdir(root))
+            except OSError:
+                continue
+            for name in names:
+                if not re.search(r"\.(md|markdown)$", name, re.I) or name.casefold() in SKIP_MD_NAMES:
+                    continue
+                full = os.path.join(root, name)
+                if not os.path.isfile(full):
+                    continue
+                try:
+                    with open(full, "rb") as handle:
+                        snippet, _ = decode_bytes(handle.read(4 * 1024 * 1024))
+                except OSError:
+                    continue
+                for block in markdown_tables(snippet):
+                    columns, rows = parse_delimited(block, policy)
+                    if columns and rows and len(columns) >= 2:
+                        candidates.append(
+                            {
+                                "path": full,
+                                "score": len(rows) + len(columns),
+                                "columns": columns,
+                                "rows": rows,
+                                "info": {"source_file": full, "detected_by": "markdown_scan", "low_confidence": True},
+                            }
+                        )
+                        break
     candidates.sort(key=lambda c: c["score"], reverse=True)
     return candidates
 
@@ -1639,6 +1754,36 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     case_id = find_case_id(case, os.path.splitext(os.path.basename(case_path))[0])
     discovery = {"tables": [], "dictionary_path": None, "rules": 0, "workorder_path": None, "contract_path": None}
 
+    # output hygiene: a rerun must not mix with files from a previous run
+    for stale in (
+        "cleaned_table.csv",
+        "cell_status.csv",
+        "issue_ledger.csv",
+        "dedup_removed.csv",
+        "duplicate_candidates.csv",
+        "source_rows.csv",
+        "unit_conversions.json",
+        "qc_report.json",
+        "run_log.json",
+        "result.json",
+        "validation.json",
+        "input_snapshot.json",
+        "cross_table.json",
+        "profile.json",
+        "chart_plan.json",
+        "plot_ready.csv",
+    ):
+        try:
+            os.remove(os.path.join(out_dir, stale))
+        except OSError:
+            pass
+    for name in sorted(os.listdir(out_dir)):
+        if name.startswith("joined_") and name.endswith(".csv"):
+            try:
+                os.remove(os.path.join(out_dir, name))
+            except OSError:
+                pass
+
     tables = find_tables(case, policy, base_dir)
     if not tables:
         tables = scan_for_tables(case, policy, base_dir)
@@ -1654,6 +1799,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     contract = find_contract(case)
 
     primary = tables[0]
+    scan_fallback = bool((primary.get("info") or {}).get("low_confidence"))
     columns = [str(c) for c in primary["columns"]]
     rows = primary["rows"]
     discovery["tables"] = [{"path": t["path"], "rows": len(t["rows"]), "columns": len(t["columns"]), "source": t["info"]} for t in tables]
@@ -1663,6 +1809,16 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     discovery["contract_path"] = contract["path"]
 
     specs = {column: match_spec(column, dictionary) for column in columns}
+    wo_policy = parse_workorder_policies(workorder.get("items"), policy)
+    if wo_policy["missing_codes"]:
+        policy["sentinel_codes"] = sorted(set(policy.get("sentinel_codes", [])) | set(wo_policy["missing_codes"]))
+    for column in columns:
+        spec = dict(specs.get(column) or {})
+        if wo_policy["date_format"] and not explicit_date_format(spec):
+            spec.setdefault("date_format", wo_policy["date_format"])
+        if wo_policy["target_unit"] and not ci_get(spec, ("target_unit", "canonical_unit", "output_unit", "unit_target")):
+            spec.setdefault("target_unit", wo_policy["target_unit"])
+        specs[column] = spec
     kinds = {}
     for column in columns:
         kinds[column] = infer_kind([row.get(column) for row in rows], specs.get(column), policy, unit_from_column(column, policy))
@@ -1944,6 +2100,10 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
             "n_distinct": len({str(v) for v in valid_values}),
             "min": round_sig(min(numeric_values), 6) if numeric_values else None,
             "max": round_sig(max(numeric_values), 6) if numeric_values else None,
+            "median": round_sig(quantile(numeric_values, 0.5), 6) if numeric_values else None,
+            "p25": round_sig(quantile(numeric_values, 0.25), 6) if numeric_values else None,
+            "p75": round_sig(quantile(numeric_values, 0.75), 6) if numeric_values else None,
+            "descriptive_only": True,
             "bounds": {
                 "min": scaled_bound(column, bounds["min"]),
                 "max": scaled_bound(column, bounds["max"]),
@@ -1993,9 +2153,17 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
                     stat["out_of_range"] += 1
         metrics_summary = sorted(grouped.values(), key=lambda item: item["metric"])
 
+    cross_table_reason = "flag" if enable_cross_table else ""
+    if not enable_cross_table and len(tables) > 1:
+        wo_text_all = " ".join(str(item) for item in workorder.get("items") or []).casefold()
+        if any(token in wo_text_all for token in ("join", "merge", "\u5bf9\u9f50", "\u5173\u8054", "\u8fde\u63a5", "\u5408\u5e76", "\u591a\u8868", "\u4e09\u5f20\u8868", "\u4e24\u5f20\u8868", "align", "link")):
+            enable_cross_table = True
+            cross_table_reason = "workorder_mentions_joining"
     cross_table, joined_artifacts = (None, [])
     if enable_cross_table:
         cross_table, joined_artifacts = build_cross_table(kept, columns, tables, out_dir, issues)
+        if cross_table:
+            cross_table["trigger"] = cross_table_reason
 
     # write cleaned table
     table_path = os.path.join(out_dir, "cleaned_table.csv")
@@ -2274,10 +2442,25 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         artifacts["joined_table_%d" % position] = {"path": joined_name}
 
     uncertainty = []
+    for step in compliance:
+        if step.get("not_applied"):
+            uncertainty.append(
+                {
+                    "issue": "workorder step not applied: %s" % step["step"],
+                    "action": "not_applied=%s" % step["not_applied"],
+                }
+            )
     for name in unresolved:
         uncertainty.append({"contract_field": name, "issue": "not derivable from provided inputs", "action": "reported as not_available with artifact pointers"})
     if not key_columns:
         uncertainty.append({"issue": "no duplicate key could be declared or inferred", "action": "only exact full-row duplicates were checked"})
+    if scan_fallback:
+        uncertainty.append(
+            {
+                "issue": "the case.json carried no inline table; data was read from a sibling file",
+                "action": "verify that %s is the intended input" % tables[0]["path"],
+            }
+        )
     if repair_notes:
         uncertainty.append(
             {
@@ -2421,14 +2604,28 @@ def main(argv=None):
         return 0
     except Exception as exc:  # never die silently: write an honest partial result
         os.makedirs(args.out, exist_ok=True)
+        case_id_guess = os.path.splitext(os.path.basename(args.case))[0]
+        try:
+            with open(args.case, "rb") as handle:
+                raw = handle.read()
+            text, _ = decode_bytes(raw)
+            parsed = load_case_json(text, [])
+            if isinstance(parsed, dict):
+                case_id_guess = find_case_id(parsed, case_id_guess)
+        except Exception:
+            pass
         failure = {
             "schema_version": "result/v1",
-            "case_id": None,
+            "case_id": case_id_guess,
             "status": "failed",
             "error": "%s: %s" % (type(exc).__name__, exc),
             "summary": "cleaning could not run; no fabricated results were produced",
             "artifacts": {},
             "uncertainty": [{"issue": str(exc)}],
+            "diagnosis": {
+                "input": os.path.abspath(args.case),
+                "hint": "run scripts/probe.py on the input to see what was discovered",
+            },
         }
         with open(os.path.join(args.out, "result.json"), "w", encoding="utf-8") as handle:
             json.dump(failure, handle, ensure_ascii=False, indent=2)
@@ -2439,3 +2636,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
