@@ -1,4 +1,4 @@
----
+﻿---
 name: research-data-cleaning
 description: 把脏的科研表格数据清洗成可直接做下游统计的分析表，并产出字段级质量报告、逐单元格原值/状态台账、可逆单位映射与运行日志；清洗后的表保留每个原始值（<col>__raw）与状态（<col>__status），报告数字必须与结果表逐条对得上。Use when a case provides raw or aggregated tables (CSV text, record lists, wide exports), a data dictionary, per-metric unit/QC rules and a cleaning workorder, and asks for cleaned data, a data-quality report, or audit evidence about missing values, censored values, outliers, duplicate records and format/unit conversion. Not for statistical modelling, hypothesis testing, figure styling, or database administration.
 ---
@@ -113,6 +113,10 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
    NFKC 归一；去零宽字符；统一破折号与全角数字。
 2. **结构发现**：按内容而非键名找表；相同内容的多路径候选去重；重复表头行与整行空白先行剔除并记账。
 3. **字段定型**：字典声明优先；否则按样本推断 number / date / text（阈值 80%）。
+3.5 **工单策略提取**：从 workorder 文本里读出可执行的授权与格式——
+   去重字段（"按 sample_id 去重"）、目标单位（"统一为 µg/mL"）、日期格式（"dd/mm/yyyy"）、
+   缺失码（"-999 表示缺失"）。只采纳无歧义的声明（例如出现多个目标单位就不猜），
+   并在 `qc_report.workorder_compliance` 里逐条给出"已执行/证据文件"。
 4. **缺失分类**：空白/`NA` → `missing`；`-999` 等哨兵码 → `sentinel`；
    `<0.01`、`ND`、`未检出` → `censored`；`0` 保留为合法值。
 5. **数值解析**：剥离单位文本；处理千分位、十进制逗号、科学计数法、全角数字、Unicode 负号。
@@ -206,7 +210,8 @@ templates/                   数据字典模板、case 骨架与「用到自己�
 
 ## 11. 版本与边界
 
-- 版本：2.0.0；无第三方依赖；结果确定性（无随机、稳定排序）。
+- 版本：2.1.0；无第三方依赖；结果确定性（无随机、稳定排序）。
 - 适用边界：结构化表格清洗与质量报告。不适用于图像/信号原始数据、需要统计建模的任务。
 - 已知限制：单位换算表覆盖质量浓度、物质的量浓度、质量、体积、质量比、无量纲比值、时间、温度；
   其他量纲需在 `config/cleaning_policy.json` 增补。日期与数字的双解一律不猜，交人工确认。
+
