@@ -31,7 +31,9 @@ policy.json ─sha256─┘
 - 遍历 JSON 全部路径，对每个候选打分：记录数组 > 二维数组 > 带分隔符文本 > 列式字典；
   路径含 `table/data/sheet/rows` 加分；路径像字典/规则/契约的扣到 0（避免把数据字典当表）。
 - 同内容多路径（例如 `$.tables.x` 与其 `$.tables.x.records`）按「列名+行数+首行哈希」去重。
-- 找不到内联表时，扫描 `case.json` 同目录、`input/`、当前目录的 `*.csv|*.tsv|*.txt` 兜底。
+- 找不到内联表时，只扫描 `case.json` 同目录与 `input/` 子目录的 `*.csv|*.tsv|*.txt` 兜底；
+  排除输出目录与本引擎自身产物，**不扫描 Markdown 文档**（说明性表格不是数据）。
+  扫描所得的表在 `uncertainty` 标注低置信。
 - 转录表常见的「表头下一整行是单位」写法会被识别：若首行数据里 ≥80% 的单元格是已知单位
   （`mg/L`、`%`、`h`…），该行不作为数据，而是并入列名（`Blank` → `Blank (mg/L)`），
   单位随后进入换算与量纲判断。
@@ -77,11 +79,12 @@ policy.json ─sha256─┘
 ## 6. 去重
 
 1. **先删整行完全相同的记录**（每个字段的规范化文本都相同），这一步无语义风险。
-2. 主键来源：字典 `primary_key/is_key/key` 声明优先；没有声明时，用列名模式
-   （id/sample/subject/record/batch/run/no/code/visit…）+ 组合唯一率推断。
-3. **删除保守**：只有「字典声明」或「推断组合唯一率 ≥0.95」时才按主键删除重复；
-   否则只写 `duplicate_candidates.csv`（候选组 + 行号），一行都不删，并在 `issue_ledger.csv`
-   记 `duplicate_candidates_not_removed`。
+2. 授权顺序：**工单明确指定 > 字典 `primary_key/is_key/key` 声明 > 只报候选**。
+   工单写了「按 sample_id 去重」就按工单字段执行并记录授权来源；工单与字典冲突时用工单并报
+   `workorder_dictionary_key_conflict`。
+3. **没有授权就不删**：工单与字典都没声明时，只写 `duplicate_candidates.csv`（候选组 + 行号），
+   一行都不删，并在 `issue_ledger.csv` 记 `duplicate_candidates_not_removed`。
+   唯一率只是候选证据，**不是删除授权**。
 4. 键规范化：NFKC + casefold + 去空白/下划线/斜杠 + 去尾随 `.0`，所以 `s-004 ` 与 `S-004` 同组。
 5. 组内保留：有效单元格最多者；同分取源顺序最前。落选行写 `dedup_removed.csv`（含保留行与主键）。
 6. 组内冲突：非空且不等的字段写入 `duplicate_rows_conflict` 的 `detail`，**不做平均、不做合并**。
