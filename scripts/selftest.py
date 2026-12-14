@@ -46,6 +46,7 @@ CASES = [
     {
         "case": os.path.join(ROOT, "examples", "synthetic", "case_multitable.json"),
         "expect": {"rows_in": 4, "rows_out": 4, "duplicates_removed": 0, "censored": 1, "joined_tables": 2},
+        "cross_table": True,
     },
 ]
 
@@ -53,7 +54,7 @@ CASES = [
 def run_case(spec, workdir):
     policy = clean.load_policy(None)
     out_dir = os.path.join(workdir, os.path.basename(spec["case"]).replace(".json", "") + "_out")
-    clean.run(spec["case"], out_dir, policy, os.path.join(ROOT, "config", "cleaning_policy.json"))
+    clean.run(spec["case"], out_dir, policy, os.path.join(ROOT, "config", "cleaning_policy.json"), None, bool(spec.get("cross_table")))
     with open(os.path.join(out_dir, "qc_report.json"), "r", encoding="utf-8") as handle:
         report = json.load(handle)
     results = []
@@ -76,7 +77,7 @@ def run_case(spec, workdir):
         joined = len(cross.get("joined_artifacts") or [])
         results.append(("joined_tables", joined == spec["expect"]["joined_tables"], "got %s" % joined))
     verdict = validate.check(out_dir, spec["case"])
-    results.append(("validate", verdict["ok"], ",".join(c["name"] for c in verdict["checks"] if not c["ok"]) or "all pass"))
+    results.append(("validate", verdict["all_pass"], ",".join(c["name"] for c in verdict["checks"] if not c["ok"]) or "all pass"))
     return results
 
 
