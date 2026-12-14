@@ -36,7 +36,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_ROOT = os.path.dirname(HERE)
 
@@ -636,7 +636,7 @@ def parse_number(raw, prefer_thousands=None):
                 elif prefer_thousands is False:
                     body = left + "." + right
                 else:
-                    body = left + right
+                    raise ValueError("ambiguous_thousands")
             else:
                 body = left + "." + right
     elif has_dot:
@@ -676,6 +676,29 @@ def parse_date(raw):
         if 20000 <= serial <= 80000:
             return EXCEL_EPOCH + timedelta(days=serial), "excel_serial_decoded"
     raise ValueError("unparsed_date")
+
+
+def infer_thousands_hint(values, policy):
+    """Column-level decision for the 1,234 vs 1.234 ambiguity.
+
+    Returns True (comma is a thousands separator), False (comma is a decimal
+    mark) or None (genuinely ambiguous — the caller must not guess).
+    """
+    ambiguous = 0
+    decimal_evidence = 0
+    for raw in values:
+        if raw is None:
+            continue
+        text = normalize_text(raw, policy)
+        if re.search(r"\d,\d{3}(?:\D|$)", text) and not re.search(r"\d,\d{1,2}(?:\D|$)", text) and not re.search(r"\d,\d{4,}", text):
+            ambiguous += 1
+        elif re.search(r"\d,\d{1,2}(?:\D|$)", text) or re.search(r"\d,\d{4,}", text):
+            decimal_evidence += 1
+    if decimal_evidence and not ambiguous:
+        return False
+    if ambiguous and not decimal_evidence:
+        return True
+    return None
 
 
 def infer_kind(values, spec, policy, unit_hint=None):
@@ -864,7 +887,25 @@ def plan_per_row_units(kept, columns, kinds, metric_column, rules, policy, issue
 # cell classification
 # ----------------------------------------------------------------------------
 
-def classify(raw, kind, spec, policy):
+def cell_status_code(cell):
+    """Fixed vocabulary for the per-cell status column."""
+    kind = cell.get("kind")
+    if kind == "censored":
+        return "censored"
+    if kind == "missing":
+        return "sentinel" if cell.get("reason") == "sentinel_code" else "missing"
+    if kind == "ambiguous":
+        return cell.get("reason") or "ambiguous"
+    if kind == "invalid":
+        return "invalid"
+    if cell.get("qc"):
+        return "out_of_range"
+    if cell.get("reason") == "unit_converted":
+        return "converted"
+    return "valid"
+
+
+def classify(raw, kind, spec, policy, prefer_thousands=None):
     """Return dict(kind, value, reason, detail)."""
     text = normalize_text(raw, policy)
     lowered = text.casefold()
@@ -905,8 +946,10 @@ def classify(raw, kind, spec, policy):
     sentinels = set(declared_missing) | set(policy.get("sentinel_codes", []))
     if kind == "number":
         try:
-            value = parse_number(text)
+            value = parse_number(text, prefer_thousands)
         except ValueError as exc:
+            if str(exc) == "ambiguous_thousands":
+                return {"kind": "ambiguous", "value": None, "reason": "ambiguous_number", "detail": text, "raw": str(raw)}
             return {"kind": "invalid", "value": None, "reason": "unparseable_number", "detail": text + ":" + str(exc), "raw": str(raw)}
         if value in sentinels:
             return {"kind": "missing", "value": None, "reason": "sentinel_code", "detail": text, "raw": str(raw)}
@@ -916,6 +959,8 @@ def classify(raw, kind, spec, policy):
             parsed, note = parse_date(text)
         except ValueError:
             return {"kind": "invalid", "value": None, "reason": "unparseable_date", "detail": text, "raw": str(raw)}
+        if note.startswith("ambiguous"):
+            return {"kind": "ambiguous", "value": None, "reason": "ambiguous_date", "detail": text, "raw": str(raw)}
         has_time = (parsed.hour, parsed.minute, parsed.second) != (0, 0, 0)
         return {
             "kind": "valid",
@@ -966,7 +1011,7 @@ def build_dedup_keys(columns, rows, dictionary, policy):
         if key_flag not in (None, False, "", 0):
             declared.append(column)
     if declared:
-        return declared, "declared_in_dictionary"
+        return declared, "declared_in_dictionary", True
     patterns = policy.get("dedup", {}).get("key_name_patterns", [])
     candidates = []
     for column in columns:
@@ -998,13 +1043,46 @@ def build_dedup_keys(columns, rows, dictionary, policy):
         if combined >= 0.98:
             break
     if chosen and combined is not None and combined >= 0.8:
-        return chosen, "inferred_from_column_names(uniqueness=%.2f)" % combined
-    return [], "none"
+        confident = combined >= 0.95
+        return chosen, "inferred_from_column_names(uniqueness=%.2f)" % combined, confident
+    return [], "none", False
 
 
-def dedupe(rows, columns, key_columns, issues, keep_policy):
+def dedupe(rows, columns, key_columns, issues, keep_policy, allow_delete=True):
+    # 1) exact full-row duplicates are byte-identical records: safe to drop
+    exact_groups = {}
+    for index, row in enumerate(rows):
+        signature = tuple(norm_key(cell_repr(row.get("cells", {}).get(column, {}))) for column in columns)
+        exact_groups.setdefault(signature, []).append(index)
+    exact_drop = set()
+    removed = []
+    for signature, members in exact_groups.items():
+        if len(members) < 2:
+            continue
+        for other in members[1:]:
+            exact_drop.add(other)
+            removed.append(
+                {
+                    "row": rows[other].get("record_id"),
+                    "source_index": rows[other].get("__src"),
+                    "reason": "exact_duplicate",
+                    "kept_row": rows[members[0]].get("record_id"),
+                    "key": {},
+                }
+            )
+    if exact_drop:
+        issues.append(
+            {
+                "row": "*",
+                "field": "*",
+                "issue": "exact_duplicate_rows_removed",
+                "action": "rows identical in every field were removed",
+                "detail": "%d rows" % len(exact_drop),
+            }
+        )
+    rows = [row for index, row in enumerate(rows) if index not in exact_drop]
     if not key_columns:
-        return rows, [], {"key_columns": [], "method": "exact_full_row_only", "groups": 0, "removed": 0}
+        return rows, removed, {"key_columns": [], "method": "exact_full_row_only", "groups": 0, "removed": len(removed), "candidates": []}
     completeness = []
     for row in rows:
         score = 0
@@ -1017,12 +1095,20 @@ def dedupe(rows, columns, key_columns, issues, keep_policy):
     for index, row in enumerate(rows):
         key = tuple(norm_key(row.get("cells", {}).get(column, {}).get("value", row.get(column, ""))) for column in key_columns)
         groups.setdefault(key, []).append(index)
-    removed = []
     kept_rows = []
     removed_indexes = set()
     group_report = []
+    candidates = []
     for key, members in groups.items():
         if len(members) == 1:
+            continue
+        if not allow_delete:
+            candidates.append(
+                {
+                    "key": {c: cell_text(rows[members[0]]["cells"][c]) if c in rows[members[0]]["cells"] else "" for c in key_columns},
+                    "rows": [rows[m].get("record_id") for m in members],
+                }
+            )
             continue
         ranked = sorted(members, key=lambda i: (-completeness[i], i))
         keeper = ranked[0]
@@ -1072,6 +1158,8 @@ def dedupe(rows, columns, key_columns, issues, keep_policy):
         "groups": len(group_report),
         "removed": len(removed),
         "details": group_report,
+        "mode": "delete" if allow_delete else "report_only",
+        "candidates": candidates,
     }
 
 
@@ -1256,7 +1344,7 @@ def fill_contract(contract, artifacts, report, rows_meta, policy):
             value = {
                 "status": "not_available",
                 "reason": policy.get("contract", {}).get("unavailable_reason", "not derivable"),
-                "artifact_hint": "see qc_report.json / result.json:artifacts",
+                "evidence": ["qc_report.json", "result.json:artifacts"],
             }
         values[name] = value
     return values, unresolved, entries
@@ -1448,7 +1536,7 @@ def build_cross_table(records, columns, tables, out_dir, issues):
     return payload, joined_written
 
 
-def run(case_path, out_dir, policy, policy_path, table_hint=None):
+def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_table=False):
     started = time.time()
     os.makedirs(out_dir, exist_ok=True)
     base_dir = os.path.dirname(os.path.abspath(case_path)) if os.path.isfile(case_path) else case_path
@@ -1495,6 +1583,10 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
     kinds = {}
     for column in columns:
         kinds[column] = infer_kind([row.get(column) for row in rows], specs.get(column), policy, unit_from_column(column, policy))
+    thousand_hints = {}
+    for column in columns:
+        if kinds[column] == "number":
+            thousand_hints[column] = infer_thousands_hint([row.get(column) for row in rows], policy)
     metric_column, metric_coverage = detect_metric_column(columns, kinds, rows, dictionary)
     discovery["metric_column"] = metric_column
     discovery["metric_coverage"] = round(metric_coverage, 3)
@@ -1522,7 +1614,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
     for position, (index, row) in enumerate(source_rows):
         cells = {}
         for column in columns:
-            cells[column] = classify(row.get(column), kinds[column], specs.get(column), policy)
+            cells[column] = classify(row.get(column), kinds[column], specs.get(column), policy, thousand_hints.get(column))
             if kinds[column] == "date" and cells[column].get("reason", "").startswith("ambiguous"):
                 ambiguous_dates += 1
         record = {"__src": index + 1, "record_id": "R%04d" % (position + 1), "cells": cells}
@@ -1553,9 +1645,23 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
         )
 
     # duplicate handling on canonical keys
-    key_columns, key_method = build_dedup_keys(columns, [row for _, row in source_rows], dictionary, policy)
-    kept, removed, dedup_report = dedupe(records, columns, key_columns, issues, policy.get("dedup", {}).get("keep", "most_complete_then_first"))
+    key_columns, key_method, key_confident = build_dedup_keys(columns, [row for _, row in source_rows], dictionary, policy)
+    allow_delete = bool(key_columns) and key_confident
+    kept, removed, dedup_report = dedupe(
+        records, columns, key_columns, issues, policy.get("dedup", {}).get("keep", "most_complete_then_first"), allow_delete
+    )
     dedup_report["key_source"] = key_method
+    dedup_report["key_confident"] = key_confident
+    if key_columns and not allow_delete:
+        issues.append(
+            {
+                "row": "*",
+                "field": ",".join(key_columns),
+                "issue": "duplicate_candidates_not_removed",
+                "action": "key was inferred with low confidence; rows kept, candidates reported for manual decision",
+                "detail": "uniqueness-based inference < 0.95 and no dictionary primary_key",
+            }
+        )
 
     per_row_entries = plan_per_row_units(kept, columns, kinds, metric_column, rules, policy, issues)
     per_row_fields = {entry["field"] for entry in per_row_entries}
@@ -1653,6 +1759,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
         missing_reasons = {}
         censored = 0
         invalid = 0
+        ambiguous = 0
         out_of_range = 0
         for record in kept:
             cell = record["cells"][column]
@@ -1664,6 +1771,17 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
             elif cell["kind"] == "invalid":
                 invalid += 1
                 issues.append({"row": record["record_id"], "field": column, "issue": "unparseable_value", "action": "kept as missing, raw preserved", "detail": cell.get("detail", "")})
+            elif cell["kind"] == "ambiguous":
+                ambiguous += 1
+                issues.append(
+                    {
+                        "row": record["record_id"],
+                        "field": column,
+                        "issue": cell.get("reason", "ambiguous"),
+                        "action": "value left unresolved, original text preserved in <field>__raw",
+                        "detail": cell.get("detail", ""),
+                    }
+                )
             elif cell["kind"] == "valid" and isinstance(cell["value"], float):
                 record_min, record_max = bound_min, bound_max
                 context = (record.get("unit_ctx") or {}).get(column)
@@ -1708,6 +1826,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
             "n_missing_by_reason": missing_reasons,
             "n_censored": censored,
             "n_invalid": invalid,
+            "n_ambiguous": ambiguous,
             "n_out_of_range": out_of_range,
             "n_distinct": len({str(v) for v in valid_values}),
             "min": round_sig(min(numeric_values), 6) if numeric_values else None,
@@ -1755,15 +1874,36 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
                     stat["censored"] += 1
                 elif cell["kind"] == "invalid":
                     stat["invalid"] += 1
+                elif cell["kind"] == "ambiguous":
+                    stat["ambiguous"] = stat.get("ambiguous", 0) + 1
                 if cell.get("qc"):
                     stat["out_of_range"] += 1
         metrics_summary = sorted(grouped.values(), key=lambda item: item["metric"])
 
-    cross_table, joined_artifacts = build_cross_table(kept, columns, tables, out_dir, issues)
+    cross_table, joined_artifacts = (None, [])
+    if enable_cross_table:
+        cross_table, joined_artifacts = build_cross_table(kept, columns, tables, out_dir, issues)
 
     # write cleaned table
     table_path = os.path.join(out_dir, "cleaned_table.csv")
-    write_csv(table_path, ["record_id"] + columns, [[r["record_id"]] + [cell_text(r["cells"][c]) for c in columns] for r in kept])
+    header = ["record_id"]
+    for column in columns:
+        header.append(column)
+        if kinds.get(column) in ("number", "date"):
+            header.append(column + "__raw")
+            header.append(column + "__status")
+    expected_header = list(header)
+    table_rows = []
+    for record in kept:
+        row = [record["record_id"]]
+        for column in columns:
+            cell = record["cells"][column]
+            row.append(cell_text(cell))
+            if kinds.get(column) in ("number", "date"):
+                row.append(str(cell.get("raw", "")))
+                row.append(cell_status_code(cell))
+        table_rows.append(row)
+    write_csv(table_path, header, table_rows)
 
     # per-cell status ledger
     status_rows = []
@@ -1797,6 +1937,13 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
         ["row", "source_index", "reason", "kept_row", "key"],
         [[d["row"], d["source_index"], d["reason"], d["kept_row"], json.dumps(d["key"], ensure_ascii=False)] for d in removed],
     )
+    candidates = dedup_report.get("candidates") or []
+    if candidates:
+        write_csv(
+            os.path.join(out_dir, "duplicate_candidates.csv"),
+            ["key", "rows", "n"],
+            [[json.dumps(c["key"], ensure_ascii=False), ",".join(c["rows"]), len(c["rows"])] for c in candidates],
+        )
 
     with open(os.path.join(out_dir, "unit_conversions.json"), "w", encoding="utf-8") as handle:
         json.dump({"schema_version": "unit-map/v1", "case_id": case_id, "entries": unit_map}, handle, ensure_ascii=False, indent=2)
@@ -1887,12 +2034,30 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
             checked_rows += 1
     checks = [
         {"name": "rows_reported_equals_rows_written", "ok": checked_rows == len(kept), "reported": len(kept), "written": checked_rows},
-        {"name": "columns_reported_equals_header", "ok": header == ["record_id"] + columns},
+        {"name": "columns_reported_equals_header", "ok": header == expected_header},
         {
             "name": "missing_counts_sum_to_total",
             "ok": all(
-                stats["n_valid"] + stats["n_missing"] + stats["n_censored"] + stats["n_invalid"] == stats["n_total"]
+                stats["n_valid"] + stats["n_missing"] + stats["n_censored"] + stats["n_invalid"] + stats.get("n_ambiguous", 0) == stats["n_total"]
                 for stats in field_stats.values()
+            ),
+        },
+        {
+            "name": "raw_and_status_columns_present",
+            "ok": all(
+                (column + "__raw") in expected_header and (column + "__status") in expected_header
+                for column in columns
+                if kinds.get(column) in ("number", "date")
+            ),
+        },
+        {
+            "name": "status_values_in_vocabulary",
+            "ok": all(
+                cell_status_code(record["cells"][column])
+                in ("valid", "missing", "sentinel", "censored", "out_of_range", "invalid", "converted", "ambiguous_number", "ambiguous_date")
+                for record in kept
+                for column in columns
+                if kinds.get(column) in ("number", "date")
             ),
         },
     ]
@@ -1919,6 +2084,8 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
         "case_id": case_id,
         "skill_version": VERSION,
         "python": sys.version,
+        "platform": sys.platform,
+        "policy_version": policy.get("schema_version"),
         "policy": {"path": policy_path, "sha256": sha256_file(policy_path) if policy_path and os.path.isfile(policy_path) else None},
         "engine_sha256": sha256_file(os.path.abspath(__file__)),
         "input_sha256": sha256_file(case_path),
@@ -2016,6 +2183,26 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
     with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as handle:
         json.dump(result, handle, ensure_ascii=False, indent=2)
 
+    # built-in acceptance gate: success is only claimed when the independent
+    # verifier agrees (contract keys, case_id, artefacts, counts, ledger links)
+    verification = {"all_pass": False, "checks": [], "error": None}
+    try:
+        import validate as _validate
+
+        verification = _validate.check(out_dir, os.path.abspath(case_path))
+    except Exception as exc:  # never hide a verifier crash
+        verification = {"all_pass": False, "checks": [], "error": "%s: %s" % (type(exc).__name__, exc)}
+    verification.pop("out_dir", None)  # keep validation.json byte-identical across output directories
+    with open(os.path.join(out_dir, "validation.json"), "w", encoding="utf-8") as handle:
+        json.dump(verification, handle, ensure_ascii=False, indent=2)
+    if not verification.get("all_pass") and result.get("status") == "success":
+        result["status"] = "partial"
+        result.setdefault("uncertainty", []).append(
+            {"issue": "independent verification failed", "action": "status downgraded to partial; see validation.json"}
+        )
+        with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as handle:
+            json.dump(result, handle, ensure_ascii=False, indent=2)
+
     summary = {
         "status": "ok",
         "case_id": case_id,
@@ -2027,6 +2214,8 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None):
         "issues": len(issues),
         "duplicates_removed": len(removed),
         "self_check_ok": report["self_check"]["ok"],
+        "all_pass": bool(verification.get("all_pass")),
+        "verification_failures": [c["name"] for c in verification.get("checks", []) if not c.get("ok")],
         "contract_fields": [e[0] for e in contract_entries],
         "contract_unresolved": unresolved,
         "artifacts": sorted(artifacts),
@@ -2059,13 +2248,14 @@ def main(argv=None):
     parser.add_argument("--out", required=True, help="output directory")
     parser.add_argument("--policy", default=None, help="optional policy override JSON")
     parser.add_argument("--table-path", default=None, help="substring of the JSON path when the case holds several tables")
+    parser.add_argument("--cross-table", action="store_true", help="also align sibling tables on a shared key (off by default)")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
     default_policy_path = os.path.join(SKILL_ROOT, "config", "cleaning_policy.json")
     policy_path = args.policy or default_policy_path
     try:
         policy = load_policy(args.policy)
-        summary = run(args.case, args.out, policy, policy_path, args.table_path)
+        summary = run(args.case, args.out, policy, policy_path, args.table_path, args.cross_table)
         if not args.quiet:
             print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
