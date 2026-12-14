@@ -32,7 +32,7 @@ python3 /skills/weekly-skill/scripts/clean.py --case /input/case.json --out /app
 
 1. **主表逐格保真**：**每个字段**（含文本/ID）在原列之外各带 `<列>__raw`（原始字符串）与 `<列>__status`
    （`valid`/`missing`/`sentinel`/`censored`/`out_of_range`/`invalid`/`converted`/
-   `ambiguous_number`/`ambiguous_date`）。`<0.01`、`-999`、`NA`、`3,5` 原样留在 `__raw`，
+   `normalized`/`encoding_repaired`/`ambiguous_number`/`ambiguous_date`）。`<0.01`、`-999`、`NA`、`3,5` 原样留在 `__raw`，
    分析列留空 —— 既不插补，也不让原始信息从表里消失。
 2. **缺失四分类**：录入缺失 / 仪器哨兵码 / 低于检出限（删失）/ 真值 0，四者在状态列与台账里分开。
 3. **歧义不猜**：`dd/mm` 与 `mm/dd` 同时合法 → `ambiguous_date`；`1,234` 无法由整列证据判定 →
@@ -46,9 +46,11 @@ python3 /skills/weekly-skill/scripts/clean.py --case /input/case.json --out /app
    再由 `validate.py` 从台账独立重算一次。
 8. **契约实体化**：`result.json` 顶层按原键名回传 `output_contract` 的每个字段；
    无法导出的字段写成 `{"status","reason","evidence"}` 结构对象，不编数值。
-   `status=success` 需要「契约字段全部导出 + 自检全部通过 + 独立校验 all_pass」三个条件同时满足。
-9. **跨表对齐是可选能力**：默认关闭；`--cross-table` 时按归一化主键左连接，输出匹配/未匹配/
-   重复键统计，键重叠过低明确报「无可靠共享键」。
+   `status=success` 需要**四个条件**同时满足：引擎自检通过、契约字段无未解决项、无占位值、
+   契约来源不是默认兜底；任一不满足为 `partial` 并写 `partial_reason`。
+9. **跨表对齐是可选能力**：默认关闭；`--cross-table` 显式开启，或工单出现 join/merge/对齐/合并 等词
+   （否定句除外）且确有多个表时自动开启；单表案例不误触发。输出匹配/未匹配/重复键统计，
+   键重叠过低明确报「无可靠共享键」。
 10. **确定性**：纯标准库、无随机、稳定排序；同一输入两次运行产物逐字节一致。
 
 ### 适用条件与边界
@@ -75,13 +77,13 @@ python3 /skills/weekly-skill/scripts/clean.py --case /input/case.json --out /app
 | 数值里混单位（`12.5 mg/L`） | 解析数值 + 按字典换算 | `unit_conversions.json`（系数、条数） |
 | 十进制逗号（`3,5`） | 解析为 3.5 | `value__raw="3,5"`、`value=3.5` |
 | 科学计数法（`1.2e-3`） | 解析为 0.0012 | `cleaned_table.csv` |
-| 近似重复主键（`S-004` / `s-004 `） | 归一化后识别；字典声明主键时删除并记录 | `dedup_removed.csv` |
-| 主键靠推断且置信度不足 | 只输出候选、不删行 | `duplicate_candidates.csv`、`mode=report_only` |
+| 近似重复主键（`S-004` / `s-004 `） | 归一化后识别；工单/字典授权时删除并记录 | `dedup_removed.csv` |
+| 主键无工单/字典授权 | 只输出候选、不删行（唯一率仅作候选证据） | `duplicate_candidates.csv`、`mode=report_only` |
 | 超限值（912 > 上限 500） | 保留并标 `out_of_range` | `value__status`、`issue_ledger.csv` |
 | 混合日期（`01/09/2023` 双解） | 不猜，标 `ambiguous_date` | `date__raw` 原串、状态列 |
 | 分页重复表头 / 整行空白 | 先行剔除并记账 | `issue_ledger.csv` 的 `repeated_header_rows_removed` |
 | 坏 JSON（智能引号/尾逗号/截断） | 有界修复并记录修复动作 | `run_log.json` 的 `repairs` |
-| base64 内嵌表 / Markdown 管道表 | 解码后按分隔符解析 | `cleaned_table.csv` |
+| base64 内嵌表 | 解码后按分隔符解析 | `cleaned_table.csv` |
 | 长表按指标声明单位 | 逐行按指标换算、按指标判超限 | `qc_report.metrics`、`unit_conversions.json` |
 | 三表共享主键 | `--cross-table` 时左连接并统计匹配情况 | `joined_*.csv`、`cross_table.json` |
 
@@ -118,15 +120,15 @@ examples/synthetic/             5 个合成案例、说明与对照脚本
 templates/                      数据字典模板、case 骨架、迁移说明
 ```
 
-## 六、本版（v7）相对上一版的变更
+## 六、本版（v8 / 代码 2.1.0）相对上一版的变更
 
 | 变更 | 原因 |
 |-|-|
 | 主表增加 `<列>__raw` / `<列>__status` | 逐格对得上原表：删失/哨兵/歧义的原串不再只存在于台账 |
 | 日期与数字双解不再猜测 | 避免把 `03/04`、`1,234` 静默解释成某一个值 |
-| 去重改为「删除保守」：无声明主键且置信度 <0.95 时只出候选 | 避免误删不可逆 |
-| 跨表对齐改为 `--cross-table` 显式开启 | 单表案例不产生空转产物 |
-| 契约字段实体化 + 独立校验内置到主命令 | `success` 需要契约、自检、独立校验三者同时通过 |
+| 去重改为「授权优先」：工单 > 字典 > 只报候选（唯一率仅作候选证据） | 不误删、也不挡住明确工单 |
+| 跨表对齐：`--cross-table` 显式开启或工单关键词自动触发（否定句除外） | 单表案例不产生空转产物 |
+| 契约字段实体化 + 独立校验内置到主命令 | `success` 需要四条件同时满足 |
 | 主流程收敛为一条命令 | 评测预算内减少 Agent 的中间判断 |
 | 文档与声明统一（GitHub、文件清单、命令） | 消除自相矛盾 |
 | `__raw`/`__status` 覆盖到文本与 ID 字段 | 文本归一化、乱码回译也不再就地改写无痕迹 |
@@ -135,12 +137,19 @@ templates/                      数据字典模板、case 骨架、迁移说明
 | 契约校验增加「值语义」与「非占位」断言 | 字段存在不等于契约满足；`not_available` 强制 partial |
 | 日期/数字按字典声明解析（`date_format`、`decimal_style`） | 有证据就规范化，无证据才标歧义 |
 | 工单策略提取：去重字段、目标单位、日期格式、缺失码从 workorder 文本读取 | 工单是明确的用户授权，不该被"未声明"挡住 |
+| 兜底扫描隔离：只扫 case 同目录的 csv/tsv/txt，排除文档/输出目录/自产物，扫描表标注低置信 | 防止把 task.md 的说明表格当数据（会毁掉隐藏案例） |
+| 失败可追溯：`failed` 时保留 `case_id` 与 `diagnosis` | 失败不再丢身份信息 |
+| 重跑清旧产物：运行前清理同名产物与 `joined_*.csv` | 不混入上次残留 |
+| 未执行工单步骤写入 `result.json.uncertainty` | 没做的事显式可见 |
+| 描述性统计 `median/p25/p75`（`descriptive_only: true`） | 只描述观测值，不做推断 |
+| 工单否定句识别（「不要合并」不触发去重/跨表） | 避免误触发 |
+| 契约占位变体识别（`none`/`null`/空容器/路径空文件） | 字段存在≠契约满足 |
 
 ## 七、证据索引（文件 → 它能证明什么）
 
 | 文件 | 能证明什么 |
 |-|-|
-| `cleaned_table.csv` | 每个数值/日期的原始串（`__raw`）、处理结果（原列）与状态（`__status`）在同一行可对照 |
+| `cleaned_table.csv` | **每个字段**的原始串（`__raw`）、处理结果（原列）与状态（`__status`）在同一行可对照 |
 | `cell_status.csv` | 每个非平凡单元格的原值、原因与处置，可按 `record_id + field` 回查 |
 | `source_rows.csv` | 每个源行的去向（保留/删除/候选/空行/重复表头），可复原全表 |
 | `issue_ledger.csv` | 字段级问题与动作，含重复表头、歧义、超限、换算 |
