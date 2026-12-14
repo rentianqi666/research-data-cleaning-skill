@@ -143,11 +143,24 @@ def check(out_dir, case_path=None):
         # raw/status annotation columns must exist for numeric and date fields
         needed = []
         for field in report.get("fields", []):
-            if field.get("kind") in ("number", "date"):
-                needed.append(field["field"] + "__raw")
-                needed.append(field["field"] + "__status")
+            needed.append(field["field"] + "__raw")
+            needed.append(field["field"] + "__status")
         absent_annotations = [name for name in needed if name not in (header or [])]
         add("annotation_columns_present", not absent_annotations, "missing=%s" % absent_annotations if absent_annotations else "%d annotation columns" % len(needed))
+
+        src_header, src_rows = read_csv(os.path.join(out_dir, "source_rows.csv"))
+        if src_header:
+            rid_index = header.index("record_id") if header and "record_id" in header else None
+            kept_ids = {row[rid_index] for row in table_rows} if rid_index is not None else set()
+            listed = {
+                row[src_header.index("record_id")]
+                for row in src_rows
+                if src_header.index("disposition") < len(row) and row[src_header.index("disposition")] == "kept"
+            }
+            missing_rows = sorted(kept_ids - listed)
+            add("source_rows_complete", not missing_rows, "missing=%s" % missing_rows[:5] if missing_rows else "%d kept rows traced" % len(listed))
+        else:
+            add("source_rows_complete", False, "source_rows.csv missing")
 
     dedup_header, dedup_rows = read_csv(os.path.join(out_dir, "dedup_removed.csv"))
     if report is not None and dedup_header is not None:
@@ -169,9 +182,26 @@ def check(out_dir, case_path=None):
             expected_id = str(case.get("case_id") or case.get("id") or "").strip()
             got_id = str(result.get("case_id") or "").strip()
             add("case_id_matches", (not expected_id) or expected_id == got_id, "case=%s result=%s" % (expected_id, got_id))
+        if case is not None and names:
+            bad = []
+            for name in names:
+                value = result.get(name)
+                if value is None:
+                    bad.append(name + ":missing")
+                elif isinstance(value, dict) and value.get("status") == "not_available":
+                    bad.append(name + ":not_available")
+                elif isinstance(value, str) and not value.strip():
+                    bad.append(name + ":empty")
+                elif isinstance(value, str) and __import__("re").search(r"\.(csv|json|md|txt)$", value):
+                    if not os.path.isfile(os.path.join(out_dir, value)):
+                        bad.append(name + ":path_missing")
+            add("contract_values_meaningful", not bad, "problems=%s" % bad if bad else "%d fields fulfilled" % len(names))
+        else:
+            add("contract_values_meaningful", True, "no contract declared")
     else:
         add("contract_fields_present", True, "skipped (no --case)")
         add("case_id_matches", True, "skipped (no --case)")
+        add("contract_values_meaningful", True, "skipped (no --case)")
 
     self_check = (report or {}).get("self_check") or {}
     add("report_self_check_passed", bool(self_check.get("ok")), "engine self_check ok=%s" % self_check.get("ok"))
