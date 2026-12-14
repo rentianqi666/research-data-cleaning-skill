@@ -1,0 +1,29 @@
+{
+  "_comment": "case.json 骨架。把表格、字典、规则、工单、契约填进去即可复用本 Skill；字段名不必完全一样，引擎按内容发现。",
+  "case_id": "my-study-001",
+  "task": "清理本批导出并按字典统一单位，给出字段级质量报告。",
+  "data_dictionary": {
+    "_comment": "见 templates/data_dictionary_template.json；也可以写成 [{name, unit, type, min, max}] 的列表形式。",
+    "sample_id": {"type": "string", "primary_key": true},
+    "value": {"type": "number", "unit": "mg/L", "target_unit": "ug/mL", "min": 0, "max": 500, "missing_code": -999}
+  },
+  "qc_rules": [
+    {"field": "value", "min": 0, "max": 500, "unit": "mg/L", "rule": "低于检出限是删失，不是 0"}
+  ],
+  "workorder": [
+    "先读字典和约束，再动数据。",
+    "区分录入缺失、仪器缺失码、低于检出限与真值 0。",
+    "按真实主键去重并说明保留依据。",
+    "把所有浓度换算到目标单位并记录系数。",
+    "日期统一到 ISO 8601。",
+    "产出与结果表一致的质量报告。"
+  ],
+  "output_contract": {
+    "cleaned_table": "分析用表，一行一条记录",
+    "qc_report": "字段级质量报告",
+    "issue_list": "逐条问题与处置",
+    "row_count": "清洗后行数"
+  },
+  "table": "sample_id,analyte,value,date,note\nS-001,Lead,12.5 mg/L,2023-01-05,\nS-002,Lead,NA,2023-01-06,\n",
+  "_table_alternatives": "table 也可以是记录数组、二维数组、列式字典，或指向同目录 csv 的路径；多表时用 --table-path 指定。"
+}
