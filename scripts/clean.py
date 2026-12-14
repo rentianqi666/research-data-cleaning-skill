@@ -678,6 +678,44 @@ def parse_date(raw):
     raise ValueError("unparsed_date")
 
 
+DATE_FORMAT_ALIASES = {
+    "dd/mm/yyyy": "%d/%m/%Y",
+    "dd-mm-yyyy": "%d-%m-%Y",
+    "mm/dd/yyyy": "%m/%d/%Y",
+    "mm-dd-yyyy": "%m-%d-%Y",
+    "yyyy-mm-dd": "%Y-%m-%d",
+    "yyyy/mm/dd": "%Y/%m/%d",
+    "%d/%m/%Y": "%d/%m/%Y",
+    "%m/%d/%Y": "%m/%d/%Y",
+    "%Y-%m-%d": "%Y-%m-%d",
+}
+
+
+def explicit_date_format(spec):
+    """The date order declared by the dictionary/workorder, if any."""
+    if not isinstance(spec, dict):
+        return None
+    declared = ci_get(spec, ("date_format", "dateformat", "format", "\u65e5\u671f\u683c\u5f0f"))
+    if not isinstance(declared, str):
+        return None
+    return DATE_FORMAT_ALIASES.get(declared.strip().casefold(), None)
+
+
+def explicit_decimal_style(spec):
+    """True = comma is thousands, False = comma is decimal, None = undeclared."""
+    if not isinstance(spec, dict):
+        return None
+    declared = ci_get(spec, ("decimal_style", "decimal", "number_format"))
+    if not isinstance(declared, str):
+        return None
+    lowered = declared.strip().casefold()
+    if lowered in ("comma_decimal", "comma", "european", "decimal_comma"):
+        return False
+    if lowered in ("thousands", "point", "us", "dot_decimal"):
+        return True
+    return None
+
+
 def infer_thousands_hint(values, policy):
     """Column-level decision for the 1,234 vs 1.234 ambiguity.
 
@@ -900,6 +938,8 @@ def cell_status_code(cell):
         return "invalid"
     if cell.get("qc"):
         return "out_of_range"
+    if cell.get("reason") in ("normalized", "encoding_repaired"):
+        return cell["reason"]
     if cell.get("reason") == "unit_converted":
         return "converted"
     return "valid"
@@ -955,6 +995,21 @@ def classify(raw, kind, spec, policy, prefer_thousands=None):
             return {"kind": "missing", "value": None, "reason": "sentinel_code", "detail": text, "raw": str(raw)}
         return {"kind": "valid", "value": value, "reason": "", "detail": "", "raw": str(raw)}
     if kind == "date":
+        declared_format = explicit_date_format(spec)
+        if declared_format:
+            candidate = text.replace("-", "/").replace(".", "/") if "/" in declared_format else text.replace("/", "-").replace(".", "-")
+            try:
+                parsed = datetime.strptime(candidate, declared_format)
+                has_time = (parsed.hour, parsed.minute, parsed.second) != (0, 0, 0)
+                return {
+                    "kind": "valid",
+                    "value": parsed.strftime("%Y-%m-%dT%H:%M:%S" if has_time else "%Y-%m-%d"),
+                    "reason": "declared_format",
+                    "detail": "",
+                    "raw": str(raw),
+                }
+            except ValueError:
+                pass
         try:
             parsed, note = parse_date(text)
         except ValueError:
@@ -969,7 +1024,11 @@ def classify(raw, kind, spec, policy, prefer_thousands=None):
             "detail": "",
             "raw": str(raw),
         }
-    return {"kind": "valid", "value": text, "reason": "", "detail": "", "raw": str(raw)}
+    raw_text = "" if raw is None else str(raw)
+    note = ""
+    if raw_text != text:
+        note = "encoding_repaired" if repair_mojibake(raw_text) == text else "normalized"
+    return {"kind": "valid", "value": text, "reason": note, "detail": "", "raw": raw_text}
 
 
 def fmt_number(value, digits=12):
@@ -998,6 +1057,30 @@ def cell_repr(cell):
 # ----------------------------------------------------------------------------
 # duplicate handling
 # ----------------------------------------------------------------------------
+
+DEDUP_WORDS = ("\u53bb\u91cd", "\u67e5\u91cd", "\u91cd\u590d", "\u5408\u5e76", "dedupe", "dedup", "duplicate", "unique")
+
+
+def workorder_dedup_key(workorder_items, columns):
+    """Extract the deduplication key the workorder explicitly authorises.
+
+    A workorder that says "dedupe on sample_id" is user authorisation and must
+    outrank any statistical guess. Returns (columns, source_text) or ([], "").
+    """
+    for item in workorder_items or []:
+        text = str(item)
+        lowered = text.casefold()
+        if not any(word in lowered for word in DEDUP_WORDS):
+            continue
+        hits = []
+        for column in columns:
+            name = str(column).casefold()
+            if len(name) >= 3 and (name in lowered or norm_key(name) in norm_key(lowered)):
+                hits.append(column)
+        if hits:
+            return hits, text
+    return [], ""
+
 
 def build_dedup_keys(columns, rows, dictionary, policy):
     specs = {}
@@ -1586,7 +1669,8 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     thousand_hints = {}
     for column in columns:
         if kinds[column] == "number":
-            thousand_hints[column] = infer_thousands_hint([row.get(column) for row in rows], policy)
+            declared_style = explicit_decimal_style(specs.get(column))
+            thousand_hints[column] = declared_style if declared_style is not None else infer_thousands_hint([row.get(column) for row in rows], policy)
     metric_column, metric_coverage = detect_metric_column(columns, kinds, rows, dictionary)
     discovery["metric_column"] = metric_column
     discovery["metric_coverage"] = round(metric_coverage, 3)
@@ -1600,10 +1684,12 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     header_key = [norm_key(column) for column in columns]
     source_rows = []
     repeated_header_rows = []
+    blank_indexes = []
     blank_rows = 0
     for index, row in enumerate(rows):
         values = [normalize_text(row.get(column), policy) for column in columns]
         if not any(values):
+            blank_indexes.append(index + 1)
             blank_rows += 1
             continue
         if [norm_key(value) for value in values] == header_key:
@@ -1645,21 +1731,48 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         )
 
     # duplicate handling on canonical keys
-    key_columns, key_method, key_confident = build_dedup_keys(columns, [row for _, row in source_rows], dictionary, policy)
-    allow_delete = bool(key_columns) and key_confident
+    dict_keys, dict_method, dict_confident = build_dedup_keys(columns, [row for _, row in source_rows], dictionary, policy)
+    wo_keys, wo_text = workorder_dedup_key(workorder.get("items"), columns)
+    conflict = None
+    if wo_keys:
+        key_columns, key_method, allow_delete, authorization = wo_keys, "workorder", True, "workorder"
+        if dict_method.startswith("declared") and dict_keys and {norm_key(k) for k in dict_keys} != {norm_key(k) for k in wo_keys}:
+            conflict = {
+                "workorder_key": wo_keys,
+                "dictionary_key": dict_keys,
+                "resolution": "workorder wins (explicit instruction), conflict reported",
+            }
+            issues.append(
+                {
+                    "row": "*",
+                    "field": ",".join(wo_keys),
+                    "issue": "workorder_dictionary_key_conflict",
+                    "action": "used the workorder key, reported the conflict",
+                    "detail": "workorder=%s dictionary=%s" % (wo_keys, dict_keys),
+                }
+            )
+    elif dict_confident and dict_keys:
+        key_columns, key_method, allow_delete, authorization = dict_keys, dict_method, True, "dictionary"
+    elif dict_keys:
+        key_columns, key_method, allow_delete, authorization = dict_keys, dict_method, False, "none(weak_inference)"
+    else:
+        key_columns, key_method, allow_delete, authorization = [], "none", False, "none"
     kept, removed, dedup_report = dedupe(
         records, columns, key_columns, issues, policy.get("dedup", {}).get("keep", "most_complete_then_first"), allow_delete
     )
     dedup_report["key_source"] = key_method
-    dedup_report["key_confident"] = key_confident
+    dedup_report["key_confident"] = allow_delete
+    dedup_report["key_authorization"] = authorization
+    dedup_report["workorder_text"] = wo_text
+    dedup_report["conflict"] = conflict
     if key_columns and not allow_delete:
         issues.append(
             {
                 "row": "*",
                 "field": ",".join(key_columns),
                 "issue": "duplicate_candidates_not_removed",
-                "action": "key was inferred with low confidence; rows kept, candidates reported for manual decision",
-                "detail": "uniqueness-based inference < 0.95 and no dictionary primary_key",
+                "action": "no workorder/dictionary authorisation; rows kept, candidates reported for manual decision",
+                "detail": "key=%s source=%s" % (key_columns, key_method),
             }
         )
 
@@ -1889,9 +2002,8 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     header = ["record_id"]
     for column in columns:
         header.append(column)
-        if kinds.get(column) in ("number", "date"):
-            header.append(column + "__raw")
-            header.append(column + "__status")
+        header.append(column + "__raw")
+        header.append(column + "__status")
     expected_header = list(header)
     table_rows = []
     for record in kept:
@@ -1899,9 +2011,8 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         for column in columns:
             cell = record["cells"][column]
             row.append(cell_text(cell))
-            if kinds.get(column) in ("number", "date"):
-                row.append(str(cell.get("raw", "")))
-                row.append(cell_status_code(cell))
+            row.append(str(cell.get("raw", "")))
+            row.append(cell_status_code(cell))
         table_rows.append(row)
     write_csv(table_path, header, table_rows)
 
@@ -1915,6 +2026,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
             status_rows.append(
                 [
                     record["record_id"],
+                    record.get("__src", ""),
                     column,
                     cell["kind"],
                     cell.get("reason", ""),
@@ -1922,7 +2034,34 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
                     cell_text(cell) if cell["kind"] == "valid" else "",
                 ]
             )
-    write_csv(os.path.join(out_dir, "cell_status.csv"), ["record_id", "field", "status", "reason", "raw_value", "cleaned_value"], status_rows)
+    write_csv(
+        os.path.join(out_dir, "cell_status.csv"),
+        ["record_id", "source_row", "field", "status", "reason", "raw_value", "cleaned_value"],
+        status_rows,
+    )
+
+    # row-level provenance: every source row accounted for, no need to join the cell ledger
+    disposition = {}
+    for record in kept:
+        disposition[record["__src"]] = ["kept", record["record_id"], "", ""]
+    for entry in removed:
+        source_index = entry.get("source_index")
+        if source_index is not None:
+            disposition[source_index] = ["removed", entry.get("row", ""), entry.get("kept_row", ""), entry.get("reason", "")]
+    for group in dedup_report.get("candidates") or []:
+        for rid in group.get("rows", []):
+            match = next((item for item in records if item.get("record_id") == rid), None)
+            if match:
+                disposition[match["__src"]] = ["candidate", rid, "", "duplicate_candidate"]
+    for index in repeated_header_rows:
+        disposition[index] = ["dropped_repeated_header", "", "", "row identical to header"]
+    for index in blank_indexes:
+        disposition[index] = ["dropped_blank", "", "", "empty row"]
+    manifest = []
+    for source_index in sorted(disposition):
+        item = disposition[source_index]
+        manifest.append([source_index, item[0], item[1], item[2], item[3]])
+    write_csv(os.path.join(out_dir, "source_rows.csv"), ["source_row", "disposition", "record_id", "kept_row", "reason"], manifest)
 
     # field-level issue ledger
     write_csv(
@@ -2044,21 +2183,34 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         },
         {
             "name": "raw_and_status_columns_present",
-            "ok": all(
-                (column + "__raw") in expected_header and (column + "__status") in expected_header
-                for column in columns
-                if kinds.get(column) in ("number", "date")
-            ),
+            "ok": all((column + "__raw") in expected_header and (column + "__status") in expected_header for column in columns),
         },
         {
             "name": "status_values_in_vocabulary",
             "ok": all(
                 cell_status_code(record["cells"][column])
-                in ("valid", "missing", "sentinel", "censored", "out_of_range", "invalid", "converted", "ambiguous_number", "ambiguous_date")
+                in (
+                    "valid",
+                    "missing",
+                    "sentinel",
+                    "censored",
+                    "out_of_range",
+                    "invalid",
+                    "converted",
+                    "ambiguous_number",
+                    "ambiguous_date",
+                    "normalized",
+                    "encoding_repaired",
+                )
                 for record in kept
                 for column in columns
-                if kinds.get(column) in ("number", "date")
             ),
+        },
+        {
+            "name": "source_rows_accounted_for",
+            "ok": len(manifest) == len(rows),
+            "manifest_rows": len(manifest),
+            "input_rows": len(rows),
         },
     ]
     report["self_check"] = {"ok": all(c["ok"] for c in checks), "checks": checks}
@@ -2109,6 +2261,7 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
         "cell_status": {"path": "cell_status.csv", "rows": len(status_rows), "format": "csv"},
         "issue_ledger": {"path": "issue_ledger.csv", "rows": len(issues)},
         "dedup_removed": {"path": "dedup_removed.csv", "rows": len(removed)},
+        "source_rows": {"path": "source_rows.csv", "rows": len(manifest)},
         "unit_conversions": {"path": "unit_conversions.json"},
         "qc_report": {"path": "qc_report.json"},
         "run_log": {"path": "run_log.json"},
@@ -2154,7 +2307,14 @@ def run(case_path, out_dir, policy, policy_path, table_hint=None, enable_cross_t
     result = {
         "schema_version": "result/v1",
         "case_id": case_id,
-        "status": "success" if report["self_check"]["ok"] and not unresolved else "partial",
+        "status": "success"
+        if (
+            report["self_check"]["ok"]
+            and not unresolved
+            and not [k for k, v in contract_values.items() if isinstance(v, dict) and v.get("status") == "not_available"]
+            and not contract_source.startswith("default")
+        )
+        else "partial",
         "summary": "Cleaned %d rows (%d in) across %d fields; %d issues; %d duplicates removed; report/tables cross-checked."
         % (len(kept), len(rows), len(columns), len(issues), len(removed)),
         "artifacts": artifacts,
