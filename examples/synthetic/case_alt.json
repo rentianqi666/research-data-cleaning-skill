@@ -1,0 +1,19 @@
+{
+  "_comment": "SYNTHETIC robustness case: semicolon CSV inside a string, list-form dictionary, no output contract. Not an official case, not an answer.",
+  "name": "synthetic-alt-002",
+  "instructions": [
+    "Flag blank cells and impossible negative concentrations.",
+    "Deduplicate on subject and visit.",
+    "Report per-field missing counts."
+  ],
+  "fields": [
+    {"name": "subject", "type": "string", "description": "subject code"},
+    {"name": "visit", "type": "string", "description": "visit label"},
+    {"name": "glucose", "type": "number", "unit": "mmol/L", "target_unit": "umol/L", "min": 0, "max": 50},
+    {"name": "collection_date", "type": "date"},
+    {"name": "notes", "type": "string"}
+  ],
+  "dataset": {
+    "table_csv": "subject;visit;glucose;collection_date;notes\nP01;V1;5,2;2023-02-01;fasting\nP01;V1;5,2;2023-02-01;fasting\nP02;V1;;2023-02-02;sample lost\nP02;V2;-1;2023-02-03;impossible\nP03;V1;8.9;2023/02/04;CafÃ© sample\nP03;V2;999;2023-02-05;above range\n"
+  }
+}
