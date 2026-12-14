@@ -1,4 +1,4 @@
-﻿---
+---
 name: research-data-cleaning
 description: 把脏的科研表格数据清洗成可直接做下游统计的分析表，并产出字段级质量报告、逐单元格原值/状态台账、可逆单位映射与运行日志；清洗后的表保留每个原始值（<col>__raw）与状态（<col>__status），报告数字必须与结果表逐条对得上。Use when a case provides raw or aggregated tables (CSV text, record lists, wide exports), a data dictionary, per-metric unit/QC rules and a cleaning workorder, and asks for cleaned data, a data-quality report, or audit evidence about missing values, censored values, outliers, duplicate records and format/unit conversion. Not for statistical modelling, hypothesis testing, figure styling, or database administration.
 ---
@@ -48,7 +48,7 @@ python3 /skills/weekly-skill/scripts/validate.py --out /app/output --case /input
 ```bash
 python3 /skills/weekly-skill/scripts/probe.py    --case /input/case.json   # 结构不明时先看它认出了什么
 python3 /skills/weekly-skill/scripts/profile.py  --out /app/output        # 字段画像 + 作图注意事项
-python3 /skills/weekly-skill/scripts/clean.py    --case /input/case.json --out /app/output --cross-table  # 多表时显式开启跨表对齐
+python3 /skills/weekly-skill/scripts/clean.py    --case /input/case.json --out /app/output --cross-table  # 显式开启跨表对齐
 python3 /skills/weekly-skill/scripts/selftest.py                          # 改动本 Skill 后的回归
 ```
 
@@ -66,8 +66,9 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 | 清洗工单 | 字符串列表或含 `steps` 的字典 | `workorder`, `work_order`, `steps`, `instructions` |
 | 输出契约 | 字段名 → 说明 的字典（或 `[{name:…}]` 列表） | `output_contract`, `contract`, `expected_outputs` |
 
-内联表找不到时依次兜底：同目录 `*.csv/*.tsv/*.txt`、`*.md` 里的管道表格、`files:[{name,content}]`
-这类嵌入式文件。多个候选表时用 `--table-path` 指定。
+内联表找不到时依次兜底：`case.json` 同目录（及 `input/` 子目录）的 `*.csv/*.tsv/*.txt`、
+`files:[{name,content}]` 这类嵌入式文件（含 base64）。**不扫描** Markdown 文档（说明性表格不是数据）、
+输出目录与本引擎自己的产物；扫描所得的表会在 `uncertainty` 标注低置信。多个候选表时用 `--table-path` 指定。
 
 ## 4. 输出契约（写到 `--out`）
 
@@ -77,10 +78,10 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 | `cell_status.csv` | 逐单元格台账：`record_id, source_row, field, status, reason, raw_value, cleaned_value` | 复核「哪个值被改过、为什么」 |
 | `source_rows.csv` | 行级溯源：每个源行的去向（`kept`/`removed`/`candidate`/`dropped_blank`/`dropped_repeated_header`）与保留行 | 不连台账也能复原全表 |
 | `issue_ledger.csv` | 字段/记录级问题清单：`row, field, issue, action, detail` | 字段级 QC 清单 |
-| `dedup_removed.csv` | 被删重复行（整行完全相同，或字典声明主键下的重复） | 去重可复核 |
-| `duplicate_candidates.csv` | 主键靠推断且置信度不足时：只列候选组，不删行 | 保守去重 |
+| `dedup_removed.csv` | 被删重复行（整行完全相同，或工单/字典授权的按主键去重） | 去重可复核 |
+| `duplicate_candidates.csv` | 无工单/字典授权时：只列候选组，不删行 | 保守去重 |
 | `unit_conversions.json` | 每个字段的源单位/目标单位/系数/条数，可逆 | 单位换算留痕 |
-| `joined_<表>.csv` / `cross_table.json` | 仅 `--cross-table` 时生成：归一化主键左连接与匹配统计 | 跨表对齐可复核 |
+| `joined_<表>.csv` / `cross_table.json` | `--cross-table` 或工单出现 join/merge/对齐/合并 等词且确有多个表时生成：归一化主键左连接与匹配统计 | 跨表对齐可复核 |
 | `qc_report.json` | 字段统计（缺失/删失/非法/歧义/超限/换算）、重复组、工单符合性、自检结果 | 数据质量报告 |
 | `validation.json` | 独立校验的逐项结果与 `all_pass` | 机器可判的验收结论 |
 | `run_log.json` | 输入/策略/引擎 sha256、Python 版本、步骤、耗时、确定性声明 | 复跑依据 |
@@ -100,7 +101,9 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
   若字典/工单声明了格式（`date_format`、`decimal_style`），按声明解析，状态为 `valid`。
 - `out_of_range` 的值保留在 `clean` 列（只标记、不删除）。
 
-`result.json.status`：独立校验 `all_pass` 且契约字段全部导出时才为 `success`，否则 `partial`；
+`result.json.status`：**四个条件同时成立**才为 `success`——①引擎自检通过；②契约字段无未解决项；
+③无 `not_available` 等占位值；④契约来源不是默认兜底。任一不满足为 `partial`，
+`partial_reason` 列出具体原因（如 `contract_source_default`）。引擎自身异常时写 `failed`。
 引擎自身异常时写 `failed` 并在 `error` 说明，**不产出假结果**。
 
 契约来源：`case.json` 声明了 `output_contract` 就用它（`qc_report.contract.source` 写明路径）；
@@ -131,8 +134,9 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 8. **单位换算**：仅当源单位与目标单位都被声明且同量纲时换算，写系数与条数；温度用仿射变换；
    量纲不匹配则拒绝并在 `uncertainty` 说明。长表按「每行自己的指标」换算。
 9. **超限**：只用字典/规则的物理上下限与检出限判定，**只标记不删除**。
-10. **跨表对齐**：默认关闭；`--cross-table` 时按归一化主键左连接，输出匹配/未匹配/重复键统计；
-    键重叠过低明确报「无可靠共享键」，不强行拼接。
+10. **跨表对齐**：默认关闭；`--cross-table` 显式开启，或工单出现 join/merge/对齐/合并 等词
+    （否定句除外，如「不要合并」）且确有多个表时自动开启；单表案例不误触发。按归一化主键左连接，
+    输出匹配/未匹配/重复键统计；键重叠过低明确报「无可靠共享键」，不强行拼接。
 11. **出报告**：统计量由最终保留行算出；写完表后**重读 CSV 复核**行列数与计数守恒，
     并对工单逐条给出「检测到的动作/已执行/未执行」矩阵。
 12. **不插补**：任何缺失/删失/非法/歧义值都留空 + 记账；不推断总体统计量。这是本课题的硬约束。
@@ -150,7 +154,7 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 |-|-|
 | `no tabular data found` | 先 `probe.py`；把发现的 csv 放到 `--case` 同目录，引擎会扫描兜底；仍无则如实报告缺表 |
 | 字典/规则没被发现 | 在报告里注明「字段语义未经字典确认」，类型按值推断 |
-| 主键推断置信度不足 | 会看到 `duplicate_candidates.csv` 与 `mode=report_only`；需要人工确认后再决定是否合并 |
+| 无工单/字典授权的主键重复 | 会看到 `duplicate_candidates.csv` 与 `mode=report_only`；唯一率只是候选证据，需要人工确认 |
 | 单位未换算 | 看 `unit_conversions.json` 的 `reason`；不要猜目标单位 |
 | 契约字段 `not_available` | 保留该状态并记入 `uncertainty`；禁止编造数值 |
 | `all_pass=false` | 按 `validation.json` 的失败项处理：行数不符重跑；字段计数不符检查是否手改过表 |
@@ -162,7 +166,7 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 
 1. 命令输出 `all_pass: true`（或已按 `validation.json` 处置完）。
 2. `result.json` 的 `case_id` 与输入一致；`status` 不为 `failed`。
-3. 数值/日期字段都有 `__raw` 与 `__status` 两列；`status` 只取固定枚举值。
+3. **每个字段**都有 `__raw` 与 `__status` 两列；`status` 只取固定枚举值。
 4. `qc_report.fields` 每项都有 `n_missing_by_reason`，且删失/缺失/歧义分开计数。
 5. `dedup_removed.csv` 的删除数与 `qc_report.duplicates.removed` 一致。
 6. `unit_conversions.json` 里 `applied=true` 的条目都有 `factor` 与 `n_converted`。
@@ -177,7 +181,7 @@ python3 /skills/weekly-skill/scripts/selftest.py                          # 改�
 python3 scripts/clean.py --case examples/synthetic/case_smoke.json --out /tmp/demo
 ```
 
-示意输出（节选）：
+示意输出（节选；实际每个字段都带 `__raw`/`__status` 两列，这里为排版省略了部分）：
 
 ```csv
 record_id,sample_id,analyte,value,value__raw,value__status,date,date__raw,date__status,note
@@ -214,4 +218,3 @@ templates/                   数据字典模板、case 骨架与「用到自己�
 - 适用边界：结构化表格清洗与质量报告。不适用于图像/信号原始数据、需要统计建模的任务。
 - 已知限制：单位换算表覆盖质量浓度、物质的量浓度、质量、体积、质量比、无量纲比值、时间、温度；
   其他量纲需在 `config/cleaning_policy.json` 增补。日期与数字的双解一律不猜，交人工确认。
-
