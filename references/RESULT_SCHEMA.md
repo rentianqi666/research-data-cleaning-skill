@@ -39,9 +39,24 @@
 ## cleaned_table.csv
 
 - 首列 `record_id`（`R0001` 起，对应源顺序），其余为原字段（列名归一后）。
-- 数值列输出纯数值；日期输出 ISO 8601（`YYYY-MM-DD` 或带时间）。
-- 缺失/删失/非法一律留空；**空单元格必有 `cell_status.csv` 对应行**（`validate.py` 校验）。
-- 超限值保留原值，是否剔除由下游按 `cell_status` 显式决定。
+- 数值与日期字段各带两列：`<列>__raw`（原始字符串，逐字保留）与 `<列>__status`（固定枚举）。
+- 分析列（原列名）：可计算时输出数值 / ISO 日期；缺失、删失、歧义、非法一律留空。
+- 超限值保留在分析列，状态为 `out_of_range`，是否剔除由下游显式决定。
+- **空的分析单元格必有 `cell_status.csv` 对应行**（`validate.py` 校验）。
+
+### 状态枚举
+
+| 状态 | 含义 |
+|-|-|
+| `valid` | 正常值 |
+| `missing` | 空白或 `NA`/`NULL` 等录入缺失 |
+| `sentinel` | 仪器缺失码（如 `-999`） |
+| `censored` | 低于检出限（`<0.01`、`ND`、`未检出`），原串在 `__raw` |
+| `out_of_range` | 超出字典/规则的物理范围，值保留 |
+| `invalid` | 无法解析（原串在 `__raw`） |
+| `converted` | 做过单位换算（系数见 `unit_conversions.json`） |
+| `ambiguous_number` | 千分位/小数逗号两解，未强行解释 |
+| `ambiguous_date` | `dd/mm` 与 `mm/dd` 两解，未强行解释 |
 
 ## cell_status.csv
 
