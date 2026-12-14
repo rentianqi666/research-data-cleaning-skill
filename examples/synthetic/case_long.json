@@ -1,0 +1,33 @@
+{
+  "_comment": "SYNTHETIC long-format example: one row per measurement, unit and bounds declared per metric in the dictionary. Not an official case and not an answer; it demonstrates per-metric unit conversion and per-metric QC bounds.",
+  "case_id": "synthetic-long-003",
+  "data_dictionary": {
+    "Lead": {"description": "lead in water", "unit": "mg/L", "target_unit": "ug/mL", "min": 0, "max": 100},
+    "Cadmium": {"description": "cadmium in water", "unit": "ug/mL", "target_unit": "ug/mL", "min": 0, "max": 50}
+  },
+  "qc_rules": [
+    {"field": "Lead", "min": 0, "max": 100, "unit": "mg/L"},
+    {"field": "Cadmium", "min": 0, "max": 50, "unit": "ug/mL"}
+  ],
+  "workorder": [
+    "Convert every concentration to ug/mL, using each metric's own unit.",
+    "Flag values outside each metric's physical range.",
+    "Report counts per metric, not only per column."
+  ],
+  "output_contract": {
+    "cleaned_table": "analysis-ready table with one row per measurement",
+    "qc_report": "counts per metric and per field",
+    "row_count": "rows in the cleaned table"
+  },
+  "tables": {
+    "measurements": {
+      "records": [
+        {"analyte": "Lead", "value": "12.5", "date": "2023-01-01"},
+        {"analyte": "Cadmium", "value": "6", "date": "2023-01-02"},
+        {"analyte": "Lead", "value": "NA", "date": "2023-01-03"},
+        {"analyte": "Cadmium", "value": "999", "date": "2023-01-04"},
+        {"analyte": "Lead", "value": "<0.01", "date": "2023-01-05"}
+      ]
+    }
+  }
+}
