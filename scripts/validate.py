@@ -188,13 +188,20 @@ def check(out_dir, case_path=None):
                 value = result.get(name)
                 if value is None:
                     bad.append(name + ":missing")
+                elif isinstance(value, str) and value.strip().casefold() in ("", "none", "null", "n/a", "na", "unknown", "tbd"):
+                    bad.append(name + ":placeholder")
                 elif isinstance(value, dict) and value.get("status") == "not_available":
                     bad.append(name + ":not_available")
-                elif isinstance(value, str) and not value.strip():
-                    bad.append(name + ":empty")
+                elif isinstance(value, (list, dict)) and not value:
+                    bad.append(name + ":empty_container")
                 elif isinstance(value, str) and __import__("re").search(r"\.(csv|json|md|txt)$", value):
-                    if not os.path.isfile(os.path.join(out_dir, value)):
+                    target = os.path.join(out_dir, value)
+                    if not os.path.isfile(target):
                         bad.append(name + ":path_missing")
+                    elif os.path.getsize(target) == 0:
+                        bad.append(name + ":path_empty")
+                elif any(token in name.casefold() for token in ("count", "rows", "number", "total")) and isinstance(value, str):
+                    bad.append(name + ":expected_number_got_text")
             add("contract_values_meaningful", not bad, "problems=%s" % bad if bad else "%d fields fulfilled" % len(names))
         else:
             add("contract_values_meaningful", True, "no contract declared")
