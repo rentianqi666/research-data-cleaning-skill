@@ -1,0 +1,31 @@
+{
+  "_comment": "SYNTHETIC multi-table example: one measurement table plus two lookup tables that share a normalised sample key. Not an official case and not an answer; it demonstrates cross-table alignment (matched / only-in-primary / only-in-other / duplicate keys).",
+  "case_id": "synthetic-multitable-004",
+  "data_dictionary": {
+    "sample_id": {"type": "string", "primary_key": true, "description": "sample code, may differ in case/space between tables"},
+    "site": {"type": "string"},
+    "value": {"type": "number", "unit": "mg/L", "target_unit": "ug/mL", "min": 0, "max": 100}
+  },
+  "workorder": [
+    "Clean the measurement table.",
+    "Align it with the lab QC table and the weight table on the sample key.",
+    "Report matched and unmatched rows instead of dropping them silently."
+  ],
+  "output_contract": {
+    "cleaned_table": "measurement table, cleaned",
+    "qc_report": "includes cross-table alignment counts",
+    "row_count": "rows in the cleaned measurement table"
+  },
+  "table": "sample_id,site,value\nS-001,N,12.5\nS-002,S,NA\nS-003,N,<0.01\nS-004,E,55\n",
+  "tables_extra": {
+    "lab_qc": [
+      {"sample_id": "S-001", "qc_flag": "pass"},
+      {"sample_id": "S-002", "qc_flag": "fail"},
+      {"sample_id": "S-009", "qc_flag": "pass"}
+    ],
+    "weights": [
+      {"sample_id": "s-001 ", "weight_g": "1.2"},
+      {"sample_id": "S-003", "weight_g": "0.8"}
+    ]
+  }
+}
